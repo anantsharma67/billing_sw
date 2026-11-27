@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<title>{{ b.number }}</title>
+<style>
+  @page { size: A5 portrait; margin: 0; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: #7d8791; }
+  body { font-family: Arial, Helvetica, sans-serif; color: #245f96; font-size: 8.5pt; }
+  .bar { position: sticky; top: 0; background: #16324a; color: #fff; padding: 8px 14px; display: flex; gap: 10px; align-items: center; font-size: 13px; z-index: 5; }
+  .bar a, .bar button { background: #fff; color: #16324a; border: 0; border-radius: 4px; padding: 6px 12px; font: inherit; text-decoration: none; cursor: pointer; }
+  .bar .hint { margin-left: auto; opacity: .8; }
+  .sheet { width: 148mm; height: 210mm; padding: 5mm; background: #fff; margin: 6mm auto; page-break-after: always; overflow: hidden; }
+  .sheet:last-of-type { page-break-after: auto; }
+  .box { border: .45mm solid #2f6fa8; height: 200mm; display: flex; flex-direction: column; }
+  .v { color: #000; font-weight: 600; }
+  .head { text-align: center; border-bottom: .3mm solid #2f6fa8; padding: 1.5mm 2mm 1mm; position: relative; height: 31mm; }
+  .head .estd { position: absolute; left: 2mm; top: 2mm; font-weight: 700; font-size: 8pt; }
+  .head .tel { position: absolute; right: 2mm; top: 2mm; font-weight: 600; font-size: 8pt; text-align: right; line-height: 1.35; }
+  .head .copy { font-size: 7.5pt; font-weight: 700; }
+  .head .name { font-size: 14pt; font-weight: 700; letter-spacing: .2pt; margin-top: .5mm; }
+  .head .addr { font-size: 7.5pt; margin-top: 1.2mm; }
+  .head .bos { font-weight: 700; font-size: 10pt; margin-top: 1mm; }
+  .head .comp { font-style: italic; font-size: 8.5pt; margin-top: .8mm; }
+  .row { display: flex; border-bottom: .3mm solid #2f6fa8; }
+  .row > div { padding: 1.5mm 2mm; }
+  .row > div + div { border-left: .3mm solid #2f6fa8; }
+  .inv { height: 15mm; font-size: 9pt; line-height: 1.45; }
+  .inv .g { font-weight: 700; }
+  .party { height: 22mm; font-size: 8.5pt; }
+  .party .t { margin-bottom: 1mm; }
+  .party .f { display: flex; gap: 1.5mm; margin-top: .6mm; line-height: 1.25; }
+  .party .f b { font-weight: 400; width: 12mm; flex: none; }
+  .party .f span { color: #000; font-weight: 600; flex: 1; overflow: hidden; max-height: 11mm; }
+  table { border-collapse: collapse; width: 100%; table-layout: fixed; }
+  th, td { border-left: .3mm solid #2f6fa8; padding: 0 1.2mm; }
+  th:first-child, td:first-child { border-left: 0; }
+  th { height: 7mm; font-weight: 400; font-size: 8.5pt; border-bottom: .3mm solid #2f6fa8; }
+  tbody td { height: 7mm; border-bottom: .2mm solid #7fa8cf; color: #000; font-weight: 600; font-size: 9pt; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  tfoot td { height: 7mm; border-top: .3mm solid #2f6fa8; color: #000; font-weight: 700; font-size: 9pt; }
+  tfoot td.lab { color: #245f96; font-weight: 400; }
+  td.r, th.r { text-align: right; } td.c { text-align: center; }
+  .foot { margin-top: auto; display: flex; border-top: .3mm solid #2f6fa8; height: 28mm; }
+  .foot > div { padding: 1.5mm 2mm; font-size: 7.5pt; line-height: 1.35; }
+  .foot .l { flex: 1.5; }
+  .foot .rt { flex: 1; border-left: .3mm solid #2f6fa8; display: flex; flex-direction: column; justify-content: space-between; text-align: center; }
+  .words { font-size: 8pt; font-weight: 600; font-style: italic; }
+  @media print {
+    html, body { background: #fff; }
+    .bar { display: none; }
+    .sheet { margin: 0; }
+  }
+</style></head>
+<body>
+{% if not saved %}<div class="bar">
+  <button onclick="window.print()">Print</button>
+  <a href="?copy=original">Original</a><a href="?copy=duplicate">Duplicate</a><a href="?copy=triplicate">Triplicate</a>
+  <span class="hint">In the print dialog choose: Paper A5 · Scale 100% · Margins None · Headers/footers off</span>
+</div>{% endif %}
+
+{% for page in pages %}
+{% set last = loop.last %}
+<div class="sheet"><div class="box">
+  <div class="head">
+    <div class="estd">ESTD : {{ shop.estd }}</div>
+    <div class="tel">Phone : {{ shop.phone }}<br>Mob : {{ shop.mobile }}</div>
+    <div class="copy">{{ copy }}</div>
+    <div class="name">{{ shop.name }}</div>
+    <div class="addr">{{ shop.address }}</div>
+    <div class="bos">BILL OF SUPPLY</div>
+    <div class="comp">Composition Taxable person, not eligible to collect tax on suppliers</div>
+  </div>
+
+  <div class="row inv">
+    <div style="flex:1.45">
+      <div class="g">GSTIN {{ shop.gstin }}</div>
+      <div>Invoice No. <span class="v">{{ b.number }}</span>{% if pages|length > 1 %} <span style="font-size:7pt">(Page {{ loop.index }}/{{ pages|length }})</span>{% endif %}</div>
+      <div>Date : <span class="v">{{ date }}</span></div>
+    </div>
+    <div style="flex:1">{% if b.status == 'void' %}<span class="v" style="font-size:14pt;color:#b3261e">CANCELLED</span>{% endif %}</div>
+  </div>
+
+  <div class="row party">
+    <div style="flex:1.45">
+      <div class="t">Details of the Receiver (Billed to)</div>
+      <div class="f"><b>Name</b>:<span>{{ b.bill_name }}</span></div>
+      <div class="f"><b>Address</b>:<span>{{ b.bill_address }}</span></div>
+    </div>
+    <div style="flex:1.1">
+      <div class="t">Details of the Consignee (Shipped to)</div>
+      <div class="f"><b>Name</b>:<span>{{ b.ship_name }}</span></div>
+      <div class="f"><b>Address</b>:<span>{{ b.ship_address }}</span></div>
+    </div>
+  </div>
+
+  <table>
+    <colgroup><col style="width:10mm"><col><col style="width:13mm"><col style="width:16mm"><col style="width:19mm"><col style="width:23mm"></colgroup>
+    <thead><tr><th>Sl.No.</th><th>Description of Goods/Service</th><th>Qty</th><th>Rate</th><th>TOTAL</th><th>Taxable Value</th></tr></thead>
+    <tbody>
+      {% for it in page %}
+      <tr><td class="c">{{ it.sl }}</td><td>{{ it.description }}</td><td class="r">{{ it.qty|qty }}</td><td class="r">{{ it.rate|inr }}</td><td class="r">{{ it.amount|inr }}</td><td class="r">{{ it.amount|inr }}</td></tr>
+      {% endfor %}
+      {% for _ in range(rows - page|length) %}<tr><td></td><td></td><td></td><td></td><td></td><td></td></tr>{% endfor %}
+    </tbody>
+    <tfoot>
+      {% if last %}
+        {% if b.discount > 0 %}
+        <tr><td colspan="2" class="lab">E&amp;OE</td><td colspan="3" class="r lab">Sub-total</td><td class="r">{{ b.subtotal|inr }}</td></tr>
+        <tr><td colspan="5" class="r lab">Less: Discount</td><td class="r">-{{ b.discount|inr }}</td></tr>
+        <tr><td colspan="5" class="r">Net Amount</td><td class="r">{{ b.total|inr }}</td></tr>
+        {% else %}
+        <tr><td colspan="2" class="lab">E&amp;OE</td><td colspan="3" class="r">Net Amount</td><td class="r">{{ b.total|inr }}</td></tr>
+        {% endif %}
+        <tr><td colspan="6" class="words" style="white-space:normal">{{ words }}</td></tr>
+      {% else %}
+        <tr><td colspan="2" class="lab">E&amp;OE</td><td colspan="4" class="r lab">Continued on next page…</td></tr>
+      {% endif %}
+    </tfoot>
+  </table>
+
+  <div class="foot">
+    <div class="l">
+      Declaration : We declare that this invoice shows the actual price of the goods described and that all particulars are true &amp; correct<br>
+      <b>Terms and conditions :</b><br>Subject to Bangalore Jurisdiction<br>goods once sold will not be taken back
+    </div>
+    <div class="rt"><div>For <b>{{ shop.name }}</b></div><div>Authorised Signatory</div></div>
+  </div>
+</div></div>
+{% endfor %}
+
+{% if not saved %}<script>
+  if (new URLSearchParams(location.search).get('auto')) {
+    history.replaceState(null, '', location.pathname + (location.search.replace(/[?&]auto=1/, '').replace(/^&/, '?')));
+    window.addEventListener('load', () => setTimeout(() => window.print(), 300));
+  }
+</script>{% endif %}
+</body></html>

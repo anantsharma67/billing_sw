@@ -1,0 +1,14 @@
+{
+  "shop": {
+    "name": "YOUR SHOP NAME",
+    "estd": "1990",
+    "address": "Shop address, City - PIN",
+    "phone": "080-00000000",
+    "mobile": "9000000000",
+    "gstin": "29XXXXXXXXXXXXX"
+  },
+  "first_number": 1,
+  "rows_per_page": 10,
+  "host": "127.0.0.1",
+  "port": 5000
+}
