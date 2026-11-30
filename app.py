@@ -132,6 +132,48 @@ def indian(n):
 app.jinja_env.filters["inr"] = indian
 app.jinja_env.filters["qty"] = lambda q: ("%g" % q)
 
+MAX_MONEY = 1_00_00_000          # 1 crore: largest amount allowed for any line, payment or total
+MAX_QTY = 100_000
+DESC_MAX = 32      # fits on one printed line of the A5 bill without being cut off
+NAME_MAX = 35
+ADDR_MAX = 120
+INVNO_MAX = 30
+
+class BadInput(Exception):
+    """A friendly message for the person using the app."""
+
+@app.errorhandler(BadInput)
+def _bad_input(e):
+    return jsonify(error=str(e)), 400
+
+@app.errorhandler(Exception)
+def _unexpected(e):
+    from werkzeug.exceptions import HTTPException
+    if isinstance(e, HTTPException):
+        return e
+    print("ERROR:", repr(e))
+    return jsonify(error="Something went wrong. Please check the entries and try again."), 500
+
+def num(v, label, lo=0.0, hi=MAX_MONEY, dp=2):
+    """Parse a typed number. Only plain digits with an optional decimal point are accepted."""
+    s = str(v if v is not None else "").strip().replace(",", "")
+    if s in ("", "."):
+        return 0.0
+    if not re.fullmatch(r"\d+(\.\d{1,%d})?" % dp, s):
+        raise BadInput(f"{label}: enter numbers only (for example 150 or 99.50)")
+    x = float(s)
+    if x < lo or x > hi:
+        raise BadInput(f"{label}: must be between {lo:g} and {hi:,.0f}")
+    return round(x, dp)
+
+def valid_date(s):
+    s = str(s or "").strip() or dt.date.today().isoformat()
+    try:
+        return dt.date.fromisoformat(s).isoformat()
+    except ValueError:
+        raise BadInput("Enter a valid date")
+
+
 # ---------------- pages ----------------
 @app.get("/")
 def home():
@@ -162,10 +204,7 @@ def save_copy(bid, suffix=""):
         b = db().execute("SELECT fy, number, bill_type FROM bills WHERE id=?", (bid,)).fetchone()
         folder = os.path.join(COPIES_DIR, b["fy"])
         os.makedirs(folder, exist_ok=True)
-        safe = re.sub(r"[^A-Za-z0-9._-]+", "-", b["number"]).strip("-") or "bill"
-        if b["bill_type"] == "custom":
-            safe += f"__{bid}"        # id keeps two similar-looking custom numbers from sharing a file
-        name = safe + suffix + ".html"
+        name = _copy_base(b["number"], b["bill_type"], bid) + suffix + ".html"
         with open(os.path.join(folder, name), "w", encoding="utf-8") as f:
             f.write(render_bill(bid, saved=True))
     except Exception as e:  # never block billing because of a copy problem
@@ -194,48 +233,61 @@ def lists():
 # ---------------- bills ----------------
 @app.post("/api/bills")
 def create_bill():
-    d = request.get_json(force=True)
-    date = d.get("date") or dt.date.today().isoformat()
+    d = request.get_json(force=True) or {}
+    date = valid_date(d.get("date"))
+    items = [i for i in (d.get("items") or []) if str(i.get("description") or "").strip()]
+    if not items:
+        raise BadInput("Add at least one item with a description")
+    if len(items) > ROWS_PER_PAGE:
+        raise BadInput(f"This bill has reached its limit of {ROWS_PER_PAGE} items. Please save it and make another bill.")
     lines = []
-    for n, i in enumerate([i for i in d.get("items", []) if (i.get("description") or "").strip()], 1):
-        try:
-            qty, rate = float(i.get("qty") or 0), float(i.get("rate") or 0)
-        except ValueError:
-            return err(f"Line {n}: quantity and rate must be numbers")
-        if qty <= 0 or rate < 0:
-            return err(f"Line {n}: check quantity and rate")
-        lines.append((n, i["description"].strip(), qty, rate, round(qty * rate, 2)))
-    if not lines:
-        return err("Add at least one item")
+    for n, i in enumerate(items, 1):
+        desc = " ".join(str(i["description"]).split())
+        if len(desc) > DESC_MAX:
+            raise BadInput(f"Line {n}: description is too long (maximum {DESC_MAX} characters)")
+        qty = num(i.get("qty"), f"Line {n} quantity", 0, MAX_QTY, 3)
+        rate = num(i.get("rate"), f"Line {n} rate", 0, MAX_MONEY)
+        if qty <= 0:
+            raise BadInput(f"Line {n}: quantity must be more than 0")
+        amt = round(qty * rate, 2)
+        if amt > MAX_MONEY:
+            raise BadInput(f"Line {n}: amount is too large")
+        lines.append((n, desc, qty, rate, amt))
     subtotal = round(sum(l[4] for l in lines), 2)
-    pct = round(float(d.get("discount_pct") or 0), 2)
+    if subtotal > MAX_MONEY:
+        raise BadInput("Bill total is too large")
+    pct = num(d.get("discount_pct"), "Discount %", 0, 100)
     if pct:
-        if pct < 0 or pct > 100:
-            return err("Discount % must be between 0 and 100")
         discount = round(subtotal * pct / 100, 2)
     else:
-        discount = round(float(d.get("discount") or 0), 2)
-    if discount < 0 or discount > subtotal:
-        return err("Discount cannot be more than the bill amount")
+        discount = num(d.get("discount"), "Discount", 0, subtotal)
     total = round(subtotal - discount, 2)
     pays = []
     for p in d.get("payments") or []:
-        amt = round(float(p.get("amount") or 0), 2)
+        amt = num(p.get("amount"), "Payment amount")
         if amt <= 0:
             continue
         if p.get("mode") not in MODES:
-            return err("Choose a payment mode: " + ", ".join(MODES))
-        pays.append((p["mode"], amt, (p.get("ref") or "").strip()))
+            raise BadInput("Choose a payment mode for each payment")
+        pays.append((p["mode"], amt, " ".join(str(p.get("ref") or "").split())[:60]))
     if round(sum(p[1] for p in pays), 2) > total + 0.001:
-        return err("Payments add up to more than the bill total")
+        raise BadInput("Payments add up to more than the bill total")
+
     btype = "custom" if d.get("bill_type") == "custom" else "standard"
-    custom_no = " ".join((d.get("invoice_no") or "").split())
+    custom_no = " ".join(str(d.get("invoice_no") or "").split())
     if btype == "custom":
         if not custom_no:
-            return err("Enter the invoice number for this order bill")
-        if len(custom_no) > 40:
-            return err("Invoice number is too long (maximum 40 characters)")
-    name, addr = (d.get("bill_name") or "").strip(), (d.get("bill_address") or "").strip()
+            raise BadInput("Enter the invoice number for this order bill")
+        if len(custom_no) > INVNO_MAX:
+            raise BadInput(f"Invoice number is too long (maximum {INVNO_MAX} characters)")
+    name = " ".join(str(d.get("bill_name") or "").split())
+    if len(name) > NAME_MAX:
+        raise BadInput(f"Customer name is too long (maximum {NAME_MAX} characters)")
+    addr = str(d.get("bill_address") or "").strip()[:ADDR_MAX]
+    ship_name = " ".join(str(d.get("ship_name") or "").split())
+    if len(ship_name) > NAME_MAX:
+        raise BadInput(f"Shipped-to name is too long (maximum {NAME_MAX} characters)")
+    ship_addr = str(d.get("ship_address") or "").strip()[:ADDR_MAX]
     fy = fy_of(date)
     c = db()
     c.execute("BEGIN IMMEDIATE")
@@ -249,8 +301,7 @@ def create_bill():
         bid = c.execute(
             "INSERT INTO bills(fy,seq,number,date,bill_name,bill_address,ship_name,ship_address,subtotal,discount,discount_pct,total,bill_type)"
             " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (fy, seq, number, date, name, addr, (d.get("ship_name") or "").strip(),
-             (d.get("ship_address") or "").strip(), subtotal, discount, pct, total, btype)).lastrowid
+            (fy, seq, number, date, name, addr, ship_name, ship_addr, subtotal, discount, pct, total, btype)).lastrowid
         for n, desc, qty, rate, amt in lines:
             c.execute("INSERT INTO bill_items(bill_id,sl,description,qty,rate,amount) VALUES(?,?,?,?,?,?)",
                       (bid, n, desc, qty, rate, amt))
@@ -265,7 +316,7 @@ def create_bill():
         c.execute("COMMIT")
     except sqlite3.IntegrityError:
         c.execute("ROLLBACK")
-        return err(f"Invoice number {number} is already used by another bill")
+        raise BadInput(f"Invoice number {number} is already used by another bill")
     except Exception:
         c.execute("ROLLBACK"); raise
     save_copy(bid)
@@ -297,6 +348,36 @@ def list_bills():
         r["modes"] = " + ".join(by.get(r["id"], []))
     return jsonify(rows)
 
+def _copy_base(number, bill_type, bid):
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "-", number).strip("-") or "bill"
+    return safe + (f"__{bid}" if bill_type == "custom" else "")
+
+@app.delete("/api/bills/<int:bid>")
+def delete_bill(bid):
+    c = db()
+    b = c.execute("SELECT fy, number, bill_type, status FROM bills WHERE id=?", (bid,)).fetchone()
+    if not b:
+        raise BadInput("Bill not found")
+    if b["status"] != "void":
+        raise BadInput("Only a cancelled bill can be deleted. Cancel it first.")
+    c.execute("BEGIN")
+    try:
+        c.execute("DELETE FROM bills WHERE id=?", (bid,))      # items and payments go with it
+        c.execute("COMMIT")
+    except Exception:
+        c.execute("ROLLBACK"); raise
+    # Move the saved copies out of the way so the reused number never overwrites them.
+    base = _copy_base(b["number"], b["bill_type"], bid)
+    src = os.path.join(COPIES_DIR, b["fy"])
+    dst = os.path.join(BASE, "data", "deleted_copies", b["fy"])
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    for name in (base + ".html", base + "-CANCELLED.html"):
+        p = os.path.join(src, name)
+        if os.path.exists(p):
+            os.makedirs(dst, exist_ok=True)
+            os.replace(p, os.path.join(dst, f"{stamp}-{name}"))
+    return jsonify(ok=True)
+
 @app.post("/api/bills/<int:bid>/void")
 def void_bill(bid):
     c = db()
@@ -312,17 +393,20 @@ def void_bill(bid):
 # ---------------- payments (money received against a bill) ----------------
 @app.post("/api/payments")
 def add_payment():
-    d = request.get_json(force=True)
+    d = request.get_json(force=True) or {}
     b = db().execute(BILL_SQL + "WHERE b.id=?", (d.get("bill_id"),)).fetchone()
     if not b or b["status"] != "active":
-        return err("Bill not found or cancelled")
-    amt = round(float(d.get("amount") or 0), 2)
-    if amt <= 0 or amt > round(b["total"] - b["paid"], 2) + 0.001:
-        return err(f"Amount must be between 0 and the balance ({indian(b['total'] - b['paid'])})")
-    if (d.get("mode") or "Cash") not in MODES:
-        return err("Choose a payment mode: " + ", ".join(MODES))
+        raise BadInput("Bill not found or cancelled")
+    amt = num(d.get("amount"), "Amount received")
+    bal = round(b["total"] - b["paid"], 2)
+    if amt <= 0 or amt > bal + 0.001:
+        raise BadInput(f"Amount must be more than 0 and not more than the balance ({indian(bal)})")
+    mode = d.get("mode") or "Cash"
+    if mode not in MODES:
+        raise BadInput("Choose a payment mode")
     db().execute("INSERT INTO payments(date,bill_id,amount,mode,note) VALUES(?,?,?,?,?)",
-                 (d.get("date") or dt.date.today().isoformat(), b["id"], amt, d.get("mode") or "Cash", (d.get("ref") or "").strip()))
+                 (valid_date(d.get("date")), b["id"], amt, mode,
+                  " ".join(str(d.get("ref") or "").split())[:60]))
     return jsonify(ok=True)
 
 # ---------------- expenses ----------------
@@ -334,13 +418,18 @@ def list_expenses():
 
 @app.post("/api/expenses")
 def add_expense():
-    d = request.get_json(force=True)
-    amt = round(float(d.get("amount") or 0), 2)
-    if amt <= 0 or not (d.get("category") or "").strip():
-        return err("Enter a category and an amount")
+    d = request.get_json(force=True) or {}
+    amt = num(d.get("amount"), "Amount")
+    cat = " ".join(str(d.get("category") or "").split())
+    if amt <= 0 or not cat:
+        raise BadInput("Enter a category and an amount")
+    if len(cat) > 60:
+        raise BadInput("Category is too long (maximum 60 characters)")
+    mode = d.get("mode") or "Cash"
+    if mode not in MODES:
+        raise BadInput("Choose a payment mode")
     db().execute("INSERT INTO expenses(date,category,amount,mode,note) VALUES(?,?,?,?,?)",
-                 (d.get("date") or dt.date.today().isoformat(), d["category"].strip(), amt,
-                  d.get("mode") or "Cash", d.get("note") or ""))
+                 (valid_date(d.get("date")), cat, amt, mode, " ".join(str(d.get("note") or "").split())[:200]))
     return jsonify(ok=True)
 
 @app.delete("/api/expenses/<int:eid>")
@@ -503,5 +592,4 @@ def backup():
 init()
 daily_backup()
 if __name__ == "__main__":
-    threading.Timer(1.2, lambda: webbrowser.open(f"http://127.0.0.1:{PORT}")).start()
     app.run(HOST, PORT)

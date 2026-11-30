@@ -1,0 +1,403 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Clarion Billing</title>
+<style>
+  :root { --ink:#14283b; --blue:#245f96; --line:#cfd8e1; --bg:#eef2f6; --card:#fff; --muted:#5d6f80; --bad:#b3261e; --ok:#1b7f4b; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.4 "Segoe UI", system-ui, Arial, sans-serif; }
+  header { background:var(--ink); color:#fff; display:flex; align-items:center; gap:20px; padding:0 20px; height:52px; }
+  header h1 { font-size:17px; margin:0; font-weight:600; }
+  nav { display:flex; gap:2px; height:100%; }
+  nav button { background:none; border:0; color:#b9c7d6; padding:0 16px; font:inherit; cursor:pointer; border-bottom:3px solid transparent; }
+  nav button.on { color:#fff; border-color:#7fb3e6; }
+  header .bk { margin-left:auto; color:#b9c7d6; font-size:13px; }
+  main { max-width:1000px; margin:20px auto; padding:0 16px 60px; }
+  section { display:none; } section.on { display:block; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:6px; padding:16px; margin-bottom:16px; }
+  h3 { margin:0 0 8px; font-size:15px; }
+  label { display:block; font-size:13px; color:var(--muted); margin-bottom:8px; }
+  input, select, textarea { width:100%; font:inherit; color:var(--ink); padding:7px 9px; border:1px solid #b6c3d0; border-radius:4px; background:#fff; }
+  input:focus, select:focus, textarea:focus, button:focus-visible { outline:2px solid #5aa0e0; outline-offset:1px; }
+  .g2 { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  .g4 { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; }
+  table { border-collapse:collapse; width:100%; }
+  th { text-align:left; font-weight:600; font-size:13px; color:var(--muted); padding:6px 8px; border-bottom:2px solid var(--line); }
+  td { padding:5px 8px; border-bottom:1px solid #e4eaf0; vertical-align:middle; }
+  td input { padding:6px 7px; }
+  .num { text-align:right; } .nowrap { white-space:nowrap; }
+  #lines { table-layout:fixed; }
+  #lines td:first-child { color:var(--muted); }
+  #lines input { width:100%; }
+  #lines .q, #lines .r { text-align:right; }
+  #lines th.num { padding-right:16px; }                 /* header text lines up with the text inside the boxes below */
+  #lines td.t { text-align:right; padding-right:16px; font-variant-numeric:tabular-nums; }
+  input[type=number] { -moz-appearance:textfield; appearance:textfield; }
+  input[type=number]::-webkit-outer-spin-button, input[type=number]::-webkit-inner-spin-button { -webkit-appearance:none; margin:0; }
+  .typebar { display:flex; gap:20px; align-items:center; flex-wrap:wrap; margin-bottom:14px; padding-bottom:12px; border-bottom:1px solid var(--line); }
+  .rad { display:flex; align-items:center; gap:7px; margin:0; font-size:14px; color:var(--ink); cursor:pointer; } .rad input { width:auto; margin:0; } .rad small { color:var(--muted); }
+  .pill.order { background:#e3ecf8; color:var(--blue); }
+  button { font:inherit; border:1px solid #9fb2c4; background:#fff; color:var(--ink); border-radius:4px; padding:7px 14px; cursor:pointer; }
+  button.primary { background:var(--blue); border-color:var(--blue); color:#fff; font-weight:600; }
+  button.link { border:0; background:none; color:var(--blue); padding:2px 6px; }
+  button.danger { color:var(--bad); }
+  .pr { display:flex; gap:6px; margin:4px 0; align-items:center; } .pr select { width:92px; flex:none; } .pr .pa { width:100px; flex:none; text-align:right; } .pr .pf { flex:1; min-width:0; }
+  .totals { margin-left:auto; width:430px; margin-top:12px; }
+  .totals .l { display:flex; justify-content:space-between; align-items:center; gap:10px; padding:4px 0; }
+  .totals .l input#disc { width:120px; text-align:right; } .totals .big { font-size:20px; font-weight:700; border-top:2px solid var(--ink); margin-top:4px; padding-top:8px; }
+  .actions { display:flex; gap:10px; justify-content:flex-end; margin-top:14px; }
+  .bar { display:flex; gap:10px; align-items:end; margin-bottom:12px; flex-wrap:wrap; } .bar label { margin:0; } .bar input, .bar select { width:auto; }
+  .pill { padding:2px 8px; border-radius:10px; font-size:12px; } .pill.paid { background:#dff3e8; color:var(--ok); } .pill.due { background:#fdebd3; color:#8a5200; } .pill.void { background:#eee; color:#777; }
+  .stat { background:#f6f9fc; border:1px solid var(--line); border-radius:6px; padding:12px; } .stat b { display:block; font-size:21px; font-variant-numeric:tabular-nums; margin-top:2px; } .stat small { color:var(--muted); }
+  .sub { display:flex; gap:6px; margin-bottom:12px; } .sub button.on { background:var(--ink); color:#fff; border-color:var(--ink); }
+  .neg { color:var(--bad); } .pos { color:var(--ok); } .empty { color:var(--muted); padding:20px; text-align:center; }
+  #toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:var(--ink); color:#fff; padding:10px 18px; border-radius:6px; display:none; }
+  dialog { border:1px solid var(--line); border-radius:8px; padding:18px; width:340px; } dialog::backdrop { background:rgba(20,40,59,.4); }
+  @media (max-width:760px) { .g2,.g4 { grid-template-columns:1fr 1fr; } .totals { width:100%; } }
+</style></head>
+<body>
+<header>
+  <h1>Clarion Billing</h1>
+  <nav id="tabs"><button data-t="new" class="on">New bill</button><button data-t="bills">Bills</button><button data-t="acc">Accounts</button></nav>
+  <a class="bk" href="/api/backup">Download backup</a>
+</header>
+<main>
+
+<section id="new" class="on">
+  <div class="card">
+    <div class="typebar">
+      <b>Bill type</b>
+      <label class="rad"><input type="radio" name="btype" value="standard" checked> Standard bill <small>invoice number is automatic</small></label>
+      <label class="rad"><input type="radio" name="btype" value="custom"> Order bill <small>type your own invoice number</small></label>
+      <input id="invno" placeholder="Invoice number" maxlength="30" style="display:none;width:230px">
+    </div>
+    <div class="g2">
+      <div><h3>Billed to</h3>
+        <label>Name <input id="bn" list="custlist" autocomplete="off" maxlength="35" placeholder="Leave blank for walk-in customer"></label>
+        <label>Address <textarea id="ba" rows="2" maxlength="120"></textarea></label></div>
+      <div><h3>Shipped to <small style="font-weight:400;color:var(--muted)">(only if different)</small></h3>
+        <label>Name <input id="sn" maxlength="35"></label>
+        <label>Address <textarea id="sa" rows="2" maxlength="120"></textarea></label></div>
+    </div>
+    <label style="width:180px">Date <input type="date" id="dt"></label>
+  </div>
+
+  <div class="card">
+    <table id="lines"><colgroup><col style="width:38px"><col><col style="width:96px"><col style="width:128px"><col style="width:128px"><col style="width:84px"></colgroup><thead><tr><th>#</th><th>Description of goods</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Total</th><th></th></tr></thead><tbody></tbody></table>
+    <button id="addrow" style="margin-top:10px">Add line</button>
+    <div id="limitmsg" style="display:none;margin-top:10px;padding:8px 10px;background:#fdebd3;border-radius:4px;color:#8a5200">This bill has reached its limit of 10 items. Click Save &amp; print, then start a new bill.</div>
+    <div class="totals">
+      <div class="l"><span>Sub-total</span><b id="sub">0.00</b></div>
+      <div class="l"><span>Discount</span><span style="display:flex;gap:6px;align-items:center"><input id="disc" type="text" inputmode="decimal" autocomplete="off" maxlength="12" placeholder="0"><select id="dtype" style="width:140px"><option value="pct" selected>% percent</option><option value="amt">₹ amount</option></select></span></div>
+      <div class="l" id="discrow" style="display:none"><span style="color:var(--muted);font-size:13px">Discount works out to</span><span id="discamt" style="color:var(--muted)">0.00</span></div>
+      <div class="l big"><span>Net amount</span><span id="net">0.00</span></div>
+      <div style="border-top:1px solid var(--line);margin-top:6px;padding-top:6px"><span style="font-size:13px;color:var(--muted)">Payment received</span><div id="pays"></div>
+        <button class="link" id="addpay" style="padding-left:0">Split payment</button></div>
+      <div class="l"><span>Balance (credit)</span><b id="bal">0.00</b></div>
+    </div>
+    <div class="actions"><button id="saveonly">Save only</button><button id="save" class="primary">Save &amp; print</button></div>
+  </div>
+</section>
+
+<section id="bills">
+  <div class="bar">
+    <label>Search <input id="bq" placeholder="Bill no. or customer"></label>
+    <label>From <input type="date" id="bf"></label><label>To <input type="date" id="bt"></label>
+    <button id="bgo">Show</button>
+  </div>
+  <div class="card" style="padding:6px 10px"><table><thead><tr><th>Invoice no.</th><th>Date</th><th>Customer</th><th class="num">Total</th><th class="num">Received</th><th>Paid by</th><th class="num">Balance</th><th></th></tr></thead><tbody id="blist"></tbody></table></div>
+</section>
+
+<section id="acc">
+  <div class="sub" id="asub"><button data-a="sum" class="on">Summary</button><button data-a="day">Day book</button><button data-a="exp">Expenses</button><button data-a="out">Customer dues</button></div>
+  <div class="bar" id="range">
+    <label>From <input type="date" id="af"></label><label>To <input type="date" id="at"></label>
+    <button data-p="today">Today</button><button data-p="month">This month</button><button data-p="last">Last month</button><button data-p="fy">This financial year</button><button id="xl" class="primary">Download Excel</button>
+  </div>
+  <div id="a-sum"></div><div id="a-day"></div>
+  <div id="a-exp">
+    <div class="card"><div class="g4" style="align-items:end">
+      <label>Date <input type="date" id="ed"></label>
+      <label>Category <input id="ec" list="cats" maxlength="60" placeholder="e.g. Stock purchase"></label>
+      <label>Amount <input id="ea" type="text" inputmode="decimal" autocomplete="off" maxlength="12"></label>
+      <label>Paid by <select id="em"></select></label>
+    </div><label>Note <input id="en" maxlength="120"></label><button id="eadd" class="primary">Add expense</button></div>
+    <div class="card" style="padding:6px 10px"><table><thead><tr><th>Date</th><th>Category</th><th>Note</th><th>Paid by</th><th class="num">Amount</th><th></th></tr></thead><tbody id="elist"></tbody></table></div>
+  </div>
+  <div id="a-out"></div>
+</section>
+</main>
+
+<datalist id="itemlist"></datalist><datalist id="custlist"></datalist>
+<datalist id="cats"><option>Stock purchase</option><option>Rent</option><option>Salary</option><option>Electricity</option><option>Transport</option><option>Packing</option><option>Repairs</option><option>Tea / misc</option></datalist>
+
+<dialog id="paydlg"><form method="dialog" id="payf">
+  <h3 id="payt">Receive payment</h3>
+  <label>Amount <input id="pa" type="text" inputmode="decimal" autocomplete="off" maxlength="12" required></label>
+  <label>Paid by <select id="pm"></select></label><label>Cheque no. / reference <input id="pr" maxlength="40"></label>
+  <label>Date <input id="pd" type="date"></label>
+  <div class="actions"><button value="cancel">Cancel</button><button id="payok" class="primary" value="ok">Save payment</button></div>
+</form></dialog>
+<div id="toast"></div>
+
+<script>
+// Numbers only: strip letters and symbols as the person types, keep one decimal point, cap length.
+document.addEventListener('input', e => {
+  const t = e.target;
+  if (!t || t.getAttribute('inputmode') !== 'decimal') return;
+  let v = t.value.replace(/[^0-9.]/g, '');
+  const i = v.indexOf('.');
+  if (i >= 0) v = v.slice(0, i + 1) + v.slice(i + 1).replace(/\./g, '');
+  if (v.length > 12) v = v.slice(0, 12);
+  if (v !== t.value) t.value = v;
+}, true);
+const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
+const money = n => (+n || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const iso = d => new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0, 10);
+const today = () => iso(new Date());
+const dmy = s => s ? s.slice(8) + '/' + s.slice(5, 7) + '/' + s.slice(0, 4) : '';
+async function api(url, body, method) {
+  const o = { method: method || (body ? 'POST' : 'GET') };
+  if (body) { o.headers = { 'Content-Type': 'application/json' }; o.body = JSON.stringify(body); }
+  const r = await fetch(url, o), j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || 'Something went wrong. Please check the entries and try again.');
+  return j;
+}
+function toast(m) { const t = $('#toast'); t.textContent = m; t.style.display = 'block'; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = 'none', 2600); }
+
+/* ---------- tabs ---------- */
+function showTab(t) {
+  $$('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === t));
+  $$('main > section').forEach(s => s.classList.toggle('on', s.id === t));
+  if (t === 'bills') loadBills(); if (t === 'acc') loadAcc();
+}
+$('#tabs').onclick = e => e.target.dataset.t && showTab(e.target.dataset.t);
+
+/* ---------- new bill ---------- */
+let ITEMS = {}, CUST = {}, paidTouched = false;
+async function loadLists() {
+  const d = await api('/api/lists');
+  ITEMS = {}; CUST = {};
+  d.items.forEach(i => ITEMS[i.name.toLowerCase()] = i.rate);
+  d.customers.forEach(c => CUST[c.name.toLowerCase()] = c.address);
+  $('#itemlist').innerHTML = d.items.map(i => `<option value="${esc(i.name)}">`).join('');
+  $('#custlist').innerHTML = d.customers.map(c => `<option value="${esc(c.name)}">`).join('');
+}
+function addRow(focus) {
+  if (rowCount() >= LIMIT) { updateLimit(); return; }
+  const tr = document.createElement('tr');
+  tr.innerHTML = `<td></td><td><input class="d" list="itemlist" autocomplete="off" maxlength="32"></td>
+    <td><input class="q" type="text" inputmode="decimal" autocomplete="off" maxlength="12" value="1"></td><td><input class="r" type="text" inputmode="decimal" autocomplete="off" maxlength="12"></td>
+    <td class="t">0.00</td><td><button class="link danger" tabindex="-1" title="Remove line">Remove</button></td>`;
+  $('#lines tbody').append(tr);
+  const d = tr.querySelector('.d'), q = tr.querySelector('.q'), r = tr.querySelector('.r');
+  d.addEventListener('change', () => { const k = ITEMS[d.value.trim().toLowerCase()]; if (k != null && !r.value) { r.value = k; recalc(); } });
+  [d, q, r].forEach(x => x.addEventListener('input', recalc));
+  r.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); if (tr === $('#lines tbody').lastElementChild) addRow(true); else tr.nextElementSibling.querySelector('.d').focus(); } });
+  tr.querySelector('button').onclick = () => { if ($$('#lines tbody tr').length > 1) { tr.remove(); recalc(); } };
+  if (focus) d.focus(); recalc();
+}
+function recalc() {
+  let sub = 0;
+  $$('#lines tbody tr').forEach((tr, i) => {
+    tr.children[0].textContent = i + 1;
+    const t = (+tr.querySelector('.q').value || 0) * (+tr.querySelector('.r').value || 0);
+    tr.querySelector('.t').textContent = money(t); sub += t;
+  });
+  sub = Math.round(sub * 100) / 100;
+  const dv = Math.max(+$('#disc').value || 0, 0), pct = $('#dtype').value === 'pct';
+  const disc = Math.round((pct ? sub * Math.min(dv, 100) / 100 : Math.min(dv, sub)) * 100) / 100, net = Math.round((sub - disc) * 100) / 100;
+  $('#discrow').style.display = pct && dv ? 'flex' : 'none'; $('#discamt').textContent = '- ' + money(disc);
+  $('#sub').textContent = money(sub); $('#net').textContent = money(net);
+  const pr = $$('#pays .pr'), others = pr.slice(1).reduce((a, r) => a + (+r.querySelector('.pa').value || 0), 0);
+  if (!paidTouched && pr[0]) pr[0].querySelector('.pa').value = Math.max(Math.round((net - others) * 100) / 100, 0) || '';
+  const got = pr.reduce((a, r) => a + (+r.querySelector('.pa').value || 0), 0), bal = Math.round((net - got) * 100) / 100;
+  $('#bal').textContent = money(bal); $('#bal').className = bal < 0 ? 'neg' : '';
+  updateLimit(); scheduleDraft();
+}
+const curType = () => document.querySelector('input[name=btype]:checked').value;
+function setType(t) {
+  document.querySelector(`input[name=btype][value=${t}]`).checked = true;
+  $('#invno').style.display = t === 'custom' ? '' : 'none';
+  if (t !== 'custom') $('#invno').value = '';
+}
+$$('input[name=btype]').forEach(r => r.onchange = () => { setType(curType()); if (curType() === 'custom') $('#invno').focus(); });
+$('#disc').oninput = recalc; $('#dtype').onchange = recalc;
+const MODES = ['Cash', 'UPI', 'Card', 'Cheque', 'NEFT'];
+const LIMIT = 10, DRAFT = 'clarion-billing-draft';
+let restoring = false, draftTimer = null;
+const rowCount = () => $$('#lines tbody tr').length;
+function updateLimit() {
+  const full = rowCount() >= LIMIT;
+  $('#addrow').disabled = full;
+  $('#limitmsg').style.display = full ? 'block' : 'none';
+}
+function collectDraft() {
+  return {
+    bn: $('#bn').value, ba: $('#ba').value, sn: $('#sn').value, sa: $('#sa').value,
+    dt: $('#dt').value, btype: curType(), invno: $('#invno').value, disc: $('#disc').value, dtype: $('#dtype').value,
+    lines: $$('#lines tbody tr').map(tr => [tr.querySelector('.d').value, tr.querySelector('.q').value, tr.querySelector('.r').value]),
+    pays: $$('#pays .pr').map(r => [r.querySelector('.pm').value, r.querySelector('.pa').value, r.querySelector('.pf').value]),
+  };
+}
+function scheduleDraft() {
+  if (restoring) return;
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(() => { try { localStorage.setItem(DRAFT, JSON.stringify(collectDraft())); } catch (e) {} }, 300);
+}
+function restoreDraft() {
+  let d = null;
+  try { d = JSON.parse(localStorage.getItem(DRAFT) || 'null'); } catch (e) {}
+  if (!d || !Array.isArray(d.lines) || !d.lines.length) return false;
+  restoring = true;
+  $('#bn').value = d.bn || ''; $('#ba').value = d.ba || ''; $('#sn').value = d.sn || ''; $('#sa').value = d.sa || '';
+  $('#dt').value = d.dt || today(); $('#disc').value = d.disc || ''; $('#dtype').value = d.dtype || 'pct';
+  setType(d.btype === 'custom' ? 'custom' : 'standard'); $('#invno').value = d.invno || '';
+  $('#lines tbody').innerHTML = '';
+  d.lines.slice(0, LIMIT).forEach(([desc, q, r]) => {
+    addRow(); const tr = $('#lines tbody').lastElementChild;
+    tr.querySelector('.d').value = desc; tr.querySelector('.q').value = q; tr.querySelector('.r').value = r;
+  });
+  $('#pays').innerHTML = '';
+  (d.pays && d.pays.length ? d.pays : [['Cash', '', '']]).forEach(([m, a, f]) => {
+    addPay(); const row = $('#pays').lastElementChild;
+    row.querySelector('.pm').value = m; row.querySelector('.pa').value = a; row.querySelector('.pf').value = f;
+    row.querySelector('.pm').onchange();
+  });
+  paidTouched = true;
+  restoring = false; recalc();
+  return true;
+}
+// Anything typed in the bill form is saved in this browser, so a crash or restart does not lose it.
+document.addEventListener('input', e => { if (e.target.closest && e.target.closest('#new')) scheduleDraft(); });
+document.addEventListener('change', e => { if (e.target.closest && e.target.closest('#new')) scheduleDraft(); });
+['em', 'pm'].forEach(id => $('#' + id).innerHTML = MODES.map(m => `<option>${m}</option>`).join(''));
+const REFHINT = { UPI: 'UPI ref (optional)', Cheque: 'Cheque no.', NEFT: 'UTR / ref' };
+function addPay() {
+  const d = document.createElement('div'); d.className = 'pr';
+  d.innerHTML = `<select class="pm">${MODES.map(m => `<option>${m}</option>`).join('')}</select><input class="pa" type="text" inputmode="decimal" autocomplete="off" maxlength="12" placeholder="Amount"><input class="pf" maxlength="40" style="visibility:hidden"><button class="link danger" tabindex="-1">Remove</button>`;
+  const sel = d.querySelector('.pm'), pf = d.querySelector('.pf'), pa = d.querySelector('.pa'), first = !$('#pays .pr');
+  sel.onchange = () => { pf.style.visibility = REFHINT[sel.value] ? 'visible' : 'hidden'; pf.placeholder = REFHINT[sel.value] || ''; };
+  pa.oninput = () => { if (d === $('#pays .pr')) paidTouched = true; recalc(); };
+  d.querySelector('button').onclick = () => { if ($$('#pays .pr').length > 1) { d.remove(); if (!$('#pays .pr')) return; recalc(); } else { pa.value = ''; paidTouched = true; recalc(); } };
+  $('#pays').append(d); recalc(); if (!first) pa.focus();
+}
+$('#addpay').onclick = addPay;
+$('#addrow').onclick = () => addRow(true);
+$('#bn').addEventListener('change', () => { const a = CUST[$('#bn').value.trim().toLowerCase()]; if (a != null && !$('#ba').value) $('#ba').value = a; });
+function resetForm() {
+  restoring = true;
+  ['bn', 'ba', 'sn', 'sa', 'disc'].forEach(i => $('#' + i).value = '');
+  $('#dt').value = today(); paidTouched = false; $('#dtype').value = 'pct'; setType('standard');
+  $('#pays').innerHTML = ''; addPay();
+  $('#lines tbody').innerHTML = ''; addRow(); $('#bn').focus();
+  restoring = false; clearTimeout(draftTimer); localStorage.removeItem(DRAFT);
+}
+async function save(print) {
+  const w = print ? window.open('', '_blank') : null;
+  try {
+    const items = $$('#lines tbody tr').map(tr => ({ description: tr.querySelector('.d').value, qty: tr.querySelector('.q').value, rate: tr.querySelector('.r').value }));
+    const r = await api('/api/bills', { date: $('#dt').value, bill_name: $('#bn').value, bill_address: $('#ba').value, ship_name: $('#sn').value, ship_address: $('#sa').value, items, bill_type: curType(), invoice_no: $('#invno').value, discount: $('#dtype').value === 'amt' ? $('#disc').value : 0, discount_pct: $('#dtype').value === 'pct' ? $('#disc').value : 0, payments: $$('#pays .pr').map(r => ({ mode: r.querySelector('.pm').value, amount: r.querySelector('.pa').value, ref: r.querySelector('.pf').value })) });
+    if (w) w.location = `/bill/${r.id}/print?auto=1`;
+    toast('Saved ' + r.number); resetForm(); loadLists();
+  } catch (e) { if (w) w.close(); alert(e.message); }
+}
+$('#save').onclick = () => save(true); $('#saveonly').onclick = () => save(false);
+
+/* ---------- bills list ---------- */
+async function loadBills() {
+  const p = new URLSearchParams({ q: $('#bq').value, from: $('#bf').value, to: $('#bt').value });
+  const rows = await api('/api/bills?' + p);
+  $('#blist').innerHTML = rows.length ? rows.map(b => {
+    const st = b.status === 'void' ? '<span class="pill void">Cancelled</span>' : b.balance > 0.004 ? '<span class="pill due">Due</span>' : '<span class="pill paid">Paid</span>';
+    return `<tr><td class="nowrap">${esc(b.number)} ${st}${b.bill_type === 'custom' ? ' <span class="pill order">Order</span>' : ''}</td><td class="nowrap">${dmy(b.date)}</td><td>${esc(b.bill_name) || '<span style="color:var(--muted)">Walk-in</span>'}</td>
+      <td class="num">${money(b.total)}</td><td class="num">${money(b.paid)}</td><td style="font-size:13px">${esc(b.modes)}</td><td class="num">${money(b.balance)}</td>
+      <td class="nowrap"><button class="link" data-act="print" data-id="${b.id}">Print</button><button class="link" data-act="dup" data-id="${b.id}">Duplicate</button>
+      ${b.status === 'active' && b.balance > 0.004 ? `<button class="link" data-act="pay" data-id="${b.id}" data-bal="${b.balance}" data-no="${esc(b.number)}">Receive</button>` : ''}
+      ${b.status === 'active' ? `<button class="link danger" data-act="void" data-id="${b.id}" data-no="${esc(b.number)}">Cancel</button>` : ''}${b.status === 'void' ? `<button class="link danger" data-act="del" data-id="${b.id}" data-no="${esc(b.number)}">Delete</button>` : ''}</td></tr>`;
+  }).join('') : '<tr><td colspan="8" class="empty">No bills found.</td></tr>';
+}
+$('#bgo').onclick = loadBills; $('#bq').onkeydown = e => e.key === 'Enter' && loadBills();
+let payFor = null;
+$('#blist').onclick = async e => {
+  const b = e.target.closest('button'); if (!b) return; const id = b.dataset.id;
+  if (b.dataset.act === 'del' && confirm(`Delete ${b.dataset.no} permanently?\n\nIts number will be free, so the next bill will use it. Only delete a bill that was entered by mistake. Its saved copy is moved to a "deleted" folder, not erased.`)) {
+    try { await api(`/api/bills/${id}`, null, 'DELETE'); toast('Bill deleted'); loadBills(); } catch (er) { alert(er.message); }
+  }
+  if (b.dataset.act === 'print') window.open(`/bill/${id}/print?auto=1`, '_blank');
+  if (b.dataset.act === 'dup') window.open(`/bill/${id}/print?auto=1&copy=duplicate`, '_blank');
+  if (b.dataset.act === 'pay') { payFor = id; $('#payt').textContent = 'Receive payment - ' + b.dataset.no; $('#pa').value = b.dataset.bal; $('#pd').value = today(); $('#pr').value = ''; $('#paydlg').showModal(); }
+  if (b.dataset.act === 'void' && confirm(`Cancel ${b.dataset.no}?\n\nThe bill stays in the book marked CANCELLED (the number is not reused). Any money recorded against it is removed from the accounts - record a refund as an expense if you paid it back.`)) {
+    await api(`/api/bills/${id}/void`, {}); toast('Bill cancelled'); loadBills();
+  }
+};
+$('#payf').onsubmit = async e => {
+  if (e.submitter?.value !== 'ok') return;
+  try { await api('/api/payments', { bill_id: payFor, amount: $('#pa').value, mode: $('#pm').value, ref: $('#pr').value, date: $('#pd').value }); toast('Payment saved'); loadBills(); }
+  catch (er) { alert(er.message); }
+};
+
+/* ---------- accounts ---------- */
+let sub = 'sum';
+const range = () => ({ f: $('#af').value || '0000-00-00', t: $('#at').value || '9999-12-31' });
+function preset(p) {
+  const n = new Date(); let f = today(), t = today();
+  if (p === 'month') f = iso(new Date(n.getFullYear(), n.getMonth(), 1));
+  if (p === 'last') { f = iso(new Date(n.getFullYear(), n.getMonth() - 1, 1)); t = iso(new Date(n.getFullYear(), n.getMonth(), 0)); }
+  if (p === 'fy') f = iso(new Date(n.getMonth() >= 3 ? n.getFullYear() : n.getFullYear() - 1, 3, 1));
+  $('#af').value = f; $('#at').value = t; loadAcc();
+}
+$('#range').onclick = e => e.target.dataset.p && preset(e.target.dataset.p);
+$('#xl').onclick = () => { const p = new URLSearchParams({ from: $('#af').value, to: $('#at').value }); location.href = '/api/export.xlsx?' + p; };
+$('#af').onchange = $('#at').onchange = () => loadAcc();
+$('#asub').onclick = e => { if (!e.target.dataset.a) return; sub = e.target.dataset.a; loadAcc(); };
+async function loadAcc() {
+  $$('#asub button').forEach(b => b.classList.toggle('on', b.dataset.a === sub));
+  ['sum', 'day', 'exp', 'out'].forEach(k => $('#a-' + k).style.display = k === sub ? 'block' : 'none');
+  $('#range').style.display = sub === 'out' ? 'none' : 'flex';
+  const { f, t } = range(), q = `from=${f}&to=${t}`;
+  if (sub === 'sum') {
+    const s = await api('/api/summary?' + q), modes = Object.entries(s.received);
+    $('#a-sum').innerHTML = `<div class="g4">
+      <div class="stat"><small>Sales (${s.bills} bills)</small><b>${money(s.sales)}</b></div>
+      <div class="stat"><small>Money received</small><b>${money(s.received_total)}</b></div>
+      <div class="stat"><small>Expenses</small><b>${money(s.expenses_total)}</b></div>
+      <div class="stat"><small>Sales minus expenses</small><b class="${s.net < 0 ? 'neg' : 'pos'}">${money(s.net)}</b></div></div>
+      <div class="g2" style="margin-top:16px">
+      <div class="card"><h3>Received by mode</h3><table>${modes.map(([m, v]) => `<tr><td>${esc(m)}</td><td class="num">${money(v)}</td></tr>`).join('') || '<tr><td class="empty">Nothing received</td></tr>'}
+        <tr><td><b>Cash in hand movement</b><br><small style="color:var(--muted)">cash received minus cash expenses</small></td><td class="num"><b>${money(s.cash_movement)}</b></td></tr></table></div>
+      <div class="card"><h3>Expenses by category</h3><table>${s.expenses.map(e => `<tr><td>${esc(e.category)}</td><td class="num">${money(e.t)}</td></tr>`).join('') || '<tr><td class="empty">No expenses</td></tr>'}</table></div></div>
+      <div class="card"><b>Total owed by customers (all time): ${money(s.outstanding)}</b> &nbsp; Discounts given in this period: ${money(s.discount)}</div>
+      <p style="color:var(--muted);font-size:13px">"Sales minus expenses" is a simple guide. Record stock purchases as expenses under "Stock purchase" so it reflects real cash earned; your CA will use proper stock figures for the year-end.</p>`;
+  }
+  if (sub === 'day') {
+    const rows = await api('/api/daybook?' + q); let i = 0, o = 0;
+    $('#a-day').innerHTML = `<div class="card" style="padding:6px 10px"><table><thead><tr><th>Date</th><th>Particulars</th><th>Mode</th><th class="num">In</th><th class="num">Out</th></tr></thead><tbody>` +
+      (rows.map(r => { r.kind === 'in' ? i += r.amount : o += r.amount; return `<tr><td class="nowrap">${dmy(r.date)}</td><td>${esc(r.particulars)}</td><td>${esc(r.mode)}</td><td class="num">${r.kind === 'in' ? money(r.amount) : ''}</td><td class="num">${r.kind === 'out' ? money(r.amount) : ''}</td></tr>`; }).join('') || '<tr><td colspan="5" class="empty">No entries in this period.</td></tr>') +
+      `</tbody><tfoot><tr><td colspan="3"><b>Total</b></td><td class="num"><b>${money(i)}</b></td><td class="num"><b>${money(o)}</b></td></tr><tr><td colspan="3"><b>Net</b></td><td colspan="2" class="num"><b>${money(i - o)}</b></td></tr></tfoot></table></div>`;
+  }
+  if (sub === 'exp') {
+    if (!$('#ed').value) $('#ed').value = today();
+    const rows = await api('/api/expenses?' + q);
+    $('#elist').innerHTML = rows.map(r => `<tr><td class="nowrap">${dmy(r.date)}</td><td>${esc(r.category)}</td><td>${esc(r.note)}</td><td>${esc(r.mode)}</td><td class="num">${money(r.amount)}</td><td><button class="link danger" data-del="${r.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="6" class="empty">No expenses in this period.</td></tr>';
+  }
+  if (sub === 'out') {
+    const rows = await api('/api/outstanding'), tot = rows.reduce((a, r) => a + r.balance, 0);
+    $('#a-out').innerHTML = `<div class="card" style="padding:6px 10px"><table><thead><tr><th>Customer</th><th>Open bills</th><th>Oldest bill</th><th class="num">Balance due</th></tr></thead><tbody>` +
+      (rows.map(r => `<tr><td><button class="link" data-cust="${esc(r.name)}">${esc(r.name) || 'Walk-in'}</button></td><td>${r.bills}</td><td>${dmy(r.oldest)}</td><td class="num">${money(r.balance)}</td></tr>`).join('') || '<tr><td colspan="4" class="empty">No pending dues.</td></tr>') +
+      `</tbody><tfoot><tr><td colspan="3"><b>Total</b></td><td class="num"><b>${money(tot)}</b></td></tr></tfoot></table></div>`;
+  }
+}
+$('#eadd').onclick = async () => {
+  try { await api('/api/expenses', { date: $('#ed').value, category: $('#ec').value, amount: $('#ea').value, mode: $('#em').value, note: $('#en').value }); $('#ea').value = $('#en').value = ''; toast('Expense added'); loadAcc(); }
+  catch (e) { alert(e.message); }
+};
+$('#elist').onclick = async e => { const id = e.target.dataset.del; if (id && confirm('Delete this expense?')) { await api('/api/expenses/' + id, null, 'DELETE'); loadAcc(); } };
+$('#a-out').onclick = e => { const c = e.target.dataset.cust; if (c !== undefined) { $('#bq').value = c; showTab('bills'); } };
+
+/* ---------- start ---------- */
+if (!restoreDraft()) { $('#dt').value = today(); addPay(); addRow(); }
+loadLists(); preset('month'); $('#bn').focus();
+</script>
+</body></html>
