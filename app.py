@@ -58,13 +58,25 @@ CREATE TABLE IF NOT EXISTS expenses(
 """
 
 def init():
+    try:
+        _init()
+    except sqlite3.DatabaseError as e:
+        print("ERROR: the database file is damaged (" + str(e) + ").")
+        print("Your data is still in data/snapshots/. Follow 'If something goes wrong' in README.md.")
+        raise SystemExit(1)
+
+def _init():
     c = sqlite3.connect(DB_PATH)
-    c.executescript(SCHEMA)
+    c.executescript(SCHEMA + PURCH_SCHEMA)
     cols = {r[1] for r in c.execute("PRAGMA table_info(bills)")}
     for col, ddl in (("discount_pct", "REAL DEFAULT 0"), ("bill_type", "TEXT DEFAULT 'standard'")):
         if col not in cols:
             c.execute(f"ALTER TABLE bills ADD COLUMN {col} {ddl}")
     c.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_bills_number ON bills(number)")
+    check = c.execute("PRAGMA integrity_check").fetchone()[0]
+    if check != "ok":
+        print("WARNING: the database reported a problem:", check)
+        print("Do NOT keep working. Restore from data/snapshots (see README, 'If something goes wrong').")
     c.commit(); c.close()
 
 def db():
@@ -72,6 +84,7 @@ def db():
         g.db = sqlite3.connect(DB_PATH, isolation_level=None)  # autocommit; we use explicit transactions
         g.db.row_factory = sqlite3.Row
         g.db.execute("PRAGMA foreign_keys=ON")
+        g.db.execute("PRAGMA synchronous=FULL")     # every change is flushed to disk before the reply
     return g.db
 
 @app.teardown_appcontext
@@ -175,6 +188,29 @@ def valid_date(s):
 
 
 # ---------------- pages ----------------
+
+# ---------------- safety snapshots: a full copy of the database after EVERY change ----------------
+SNAP_DIR = os.path.join(BASE, "data", "snapshots")
+SNAP_KEEP = 200          # the last 200 changes are kept, so you can go back to any of them
+
+def snapshot():
+    try:
+        os.makedirs(SNAP_DIR, exist_ok=True)
+        name = f"shop-{dt.datetime.now():%Y%m%d-%H%M%S-%f}.db"
+        src = sqlite3.connect(DB_PATH); dst = sqlite3.connect(os.path.join(SNAP_DIR, name))
+        src.backup(dst); dst.close(); src.close()
+        files = sorted(f for f in os.listdir(SNAP_DIR) if f.endswith(".db"))
+        for old in files[:-SNAP_KEEP]:
+            os.remove(os.path.join(SNAP_DIR, old))
+    except Exception as e:
+        print("Snapshot failed:", e)
+
+@app.after_request
+def _snapshot_after_change(resp):
+    if request.method in ("POST", "PUT", "DELETE") and request.path.startswith("/api/") and resp.status_code == 200:
+        snapshot()
+    return resp
+
 @app.get("/")
 def home():
     return send_from_directory(app.static_folder, "index.html")
@@ -278,6 +314,8 @@ def create_bill():
     if btype == "custom":
         if not custom_no:
             raise BadInput("Enter the invoice number for this order bill")
+        if not re.fullmatch(ALNUM_RE, custom_no):
+            raise BadInput(f"Invoice number: {ALNUM_MSG}")
         if len(custom_no) > INVNO_MAX:
             raise BadInput(f"Invoice number is too long (maximum {INVNO_MAX} characters)")
     name = " ".join(str(d.get("bill_name") or "").split())
@@ -482,6 +520,201 @@ def outstanding():
         "WHERE b.status='active' AND b.total - COALESCE(p.paid,0) > 0.004 "
         "GROUP BY b.bill_name COLLATE NOCASE ORDER BY balance DESC")])
 
+# ---------------- purchases: vendors, shipments, items, vendor payments ----------------
+PURCH_SCHEMA = """
+CREATE TABLE IF NOT EXISTS vendors(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  gstin TEXT DEFAULT '', address TEXT DEFAULT '', phone TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS shipments(id INTEGER PRIMARY KEY, vendor_id INTEGER NOT NULL REFERENCES vendors(id) ON DELETE CASCADE,
+  name TEXT NOT NULL, date TEXT NOT NULL, invoice_no TEXT DEFAULT '');
+CREATE TABLE IF NOT EXISTS purchase_items(id INTEGER PRIMARY KEY, shipment_id INTEGER NOT NULL REFERENCES shipments(id) ON DELETE CASCADE,
+  sl INTEGER, item_no TEXT, hsn TEXT DEFAULT '', qty REAL, mrp REAL, rate REAL, gross REAL, disc_pct REAL, disc_amt REAL,
+  after_disc REAL, tax_pct REAL, taxable REAL, gst REAL);
+CREATE TABLE IF NOT EXISTS vendor_payment_entries(id INTEGER PRIMARY KEY, vendor_id INTEGER NOT NULL REFERENCES vendors(id) ON DELETE CASCADE,
+  date TEXT NOT NULL, amount REAL NOT NULL, mode TEXT DEFAULT 'Cash', reference TEXT DEFAULT '', message TEXT DEFAULT '');
+"""
+GSTIN_RE = re.compile(r"^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
+TAX_RATES = (0, 5, 12, 18, 28)
+ALNUM_RE = r"[A-Za-z0-9][A-Za-z0-9 ./_-]*"   # letters and numbers, plus space . / _ - (must start with a letter or number)
+ALNUM_MSG = "use only letters, numbers, spaces and - . / _"
+
+def text_field(v, label, maxlen, required=False):
+    s = " ".join(str(v or "").split())
+    if required and not s:
+        raise BadInput(f"{label} is required")
+    if len(s) > maxlen:
+        raise BadInput(f"{label}: maximum {maxlen} characters")
+    return s
+
+def vendor_fields(d):
+    name = text_field(d.get("name"), "Vendor name", 60, required=True)
+    gst = text_field(d.get("gstin"), "GST number", 15).upper()
+    if gst and not GSTIN_RE.match(gst):
+        raise BadInput("GST number is not valid. It has 15 characters, for example 29AABFC1610P1ZG")
+    addr = text_field(d.get("address"), "Address", 200)
+    phone = text_field(d.get("phone"), "Phone number", 20, required=True)
+    if not re.fullmatch(r"\d{10}", phone):
+        raise BadInput("Phone number must be exactly 10 digits, with no spaces or symbols")
+    return name, gst, addr, phone
+
+SHIP_SQL = (
+    "SELECT s.*, v.name AS vendor_name, "
+    "(SELECT COUNT(*) FROM purchase_items i WHERE i.shipment_id=s.id) AS item_count, "
+    "(SELECT COALESCE(SUM(gross),0) FROM purchase_items i WHERE i.shipment_id=s.id) AS gross, "
+    "(SELECT COALESCE(SUM(after_disc),0) FROM purchase_items i WHERE i.shipment_id=s.id) AS total, "
+    "(SELECT COALESCE(SUM(taxable),0) FROM purchase_items i WHERE i.shipment_id=s.id) AS taxable, "
+    "(SELECT COALESCE(SUM(gst),0) FROM purchase_items i WHERE i.shipment_id=s.id) AS gst "
+    "FROM shipments s JOIN vendors v ON v.id=s.vendor_id "
+)
+
+def vendor_totals(vid):
+    """Everything bought from the vendor, what has been paid, and what is still due."""
+    total = db().execute("SELECT COALESCE(SUM(i.after_disc),0) FROM purchase_items i JOIN shipments s ON s.id=i.shipment_id "
+                         "WHERE s.vendor_id=?", (vid,)).fetchone()[0]
+    paid = db().execute("SELECT COALESCE(SUM(amount),0) FROM vendor_payment_entries WHERE vendor_id=?", (vid,)).fetchone()[0]
+    return round(total, 2), round(paid, 2), round(total - paid, 2)
+
+@app.get("/api/vendors")
+def list_vendors():
+    out = []
+    for v in db().execute("SELECT * FROM vendors ORDER BY name COLLATE NOCASE").fetchall():
+        total, paid, bal = vendor_totals(v["id"])
+        d = dict(v); d.update(total=total, paid=paid, balance=bal)
+        out.append(d)
+    return jsonify(out)
+
+@app.post("/api/vendors")
+def add_vendor():
+    name, gst, addr, phone = vendor_fields(request.get_json(force=True) or {})
+    try:
+        vid = db().execute("INSERT INTO vendors(name,gstin,address,phone) VALUES(?,?,?,?)",
+                           (name, gst, addr, phone)).lastrowid
+    except sqlite3.IntegrityError:
+        raise BadInput(f"A vendor named '{name}' already exists")
+    return jsonify(id=vid)
+
+@app.put("/api/vendors/<int:vid>")
+def edit_vendor(vid):
+    if not db().execute("SELECT 1 FROM vendors WHERE id=?", (vid,)).fetchone():
+        raise BadInput("Vendor not found")
+    name, gst, addr, phone = vendor_fields(request.get_json(force=True) or {})
+    try:
+        db().execute("UPDATE vendors SET name=?,gstin=?,address=?,phone=? WHERE id=?", (name, gst, addr, phone, vid))
+    except sqlite3.IntegrityError:
+        raise BadInput(f"A vendor named '{name}' already exists")
+    return jsonify(ok=True)
+
+@app.get("/api/vendors/<int:vid>")
+def get_vendor(vid):
+    v = db().execute("SELECT * FROM vendors WHERE id=?", (vid,)).fetchone()
+    if not v:
+        raise BadInput("Vendor not found")
+    total, paid, bal = vendor_totals(vid)
+    ships = [dict(r) for r in db().execute(SHIP_SQL + "WHERE s.vendor_id=? ORDER BY s.date DESC, s.id DESC", (vid,))]
+    pays = [dict(r) for r in db().execute("SELECT * FROM vendor_payment_entries WHERE vendor_id=? ORDER BY date DESC, id DESC", (vid,))]
+    return jsonify(vendor=dict(v), total=total, paid=paid, balance=bal, shipments=ships, payments=pays)
+
+@app.post("/api/shipments")
+def add_shipment():
+    d = request.get_json(force=True) or {}
+    if not db().execute("SELECT 1 FROM vendors WHERE id=?", (d.get("vendor_id"),)).fetchone():
+        raise BadInput("Choose a vendor first")
+    name = text_field(d.get("name"), "Shipment name", 60, required=True)
+    date = valid_date(d.get("date"))
+    inv = text_field(d.get("invoice_no"), "Invoice number", 30)
+    if inv and not re.fullmatch(ALNUM_RE, inv):
+        raise BadInput(f"Vendor invoice number: {ALNUM_MSG}")
+    sid = db().execute("INSERT INTO shipments(vendor_id,name,date,invoice_no) VALUES(?,?,?,?)",
+                       (d["vendor_id"], name, date, inv)).lastrowid
+    return jsonify(id=sid)
+
+@app.get("/api/shipments/<int:sid>")
+def get_shipment(sid):
+    s = db().execute(SHIP_SQL + "WHERE s.id=?", (sid,)).fetchone()
+    if not s:
+        raise BadInput("Shipment not found")
+    items = [dict(r) for r in db().execute("SELECT * FROM purchase_items WHERE shipment_id=? ORDER BY sl", (sid,))]
+    return jsonify(shipment=dict(s), items=items)
+
+@app.delete("/api/shipments/<int:sid>")
+def delete_shipment(sid):
+    if not db().execute("SELECT 1 FROM shipments WHERE id=?", (sid,)).fetchone():
+        raise BadInput("Shipment not found")
+    db().execute("DELETE FROM shipments WHERE id=?", (sid,))   # items go with it
+    return jsonify(ok=True)
+
+@app.post("/api/shipments/<int:sid>/items")
+def add_item(sid):
+    if not db().execute("SELECT 1 FROM shipments WHERE id=?", (sid,)).fetchone():
+        raise BadInput("Shipment not found")
+    d = request.get_json(force=True) or {}
+    if db().execute("SELECT COUNT(*) FROM purchase_items WHERE shipment_id=?", (sid,)).fetchone()[0] >= 500:
+        raise BadInput("This shipment has too many items")
+    item_no = text_field(d.get("item_no"), "Item number", 20, required=True)
+    if not re.fullmatch(ALNUM_RE, item_no):
+        raise BadInput(f"Item number: {ALNUM_MSG}")
+    hsn = str(d.get("hsn") or "").strip()
+    if hsn and not re.fullmatch(r"\d{4,8}", hsn):
+        raise BadInput("HSN code should be 4 to 8 digits")
+    qty = num(d.get("qty"), "Quantity", 0, MAX_QTY, 3)
+    if qty <= 0:
+        raise BadInput("Quantity must be more than 0")
+    mrp = num(d.get("mrp"), "MRP", 0, MAX_MONEY)
+    rate = num(d.get("rate"), "Rate", 0, MAX_MONEY)
+    disc = num(d.get("disc_pct"), "Discount %", 0, 100)
+    try:
+        tax = float(str(d.get("tax_pct") or "18").strip())
+    except ValueError:
+        raise BadInput("Choose a GST rate")
+    if tax not in TAX_RATES:
+        raise BadInput("Choose a GST rate: 0, 5, 12, 18 or 28")
+    # Rate is the price the vendor bills after discount, GST included (matches the vendor invoices seen so far).
+    gross = round(qty * rate, 2)
+    if gross > MAX_MONEY:
+        raise BadInput("Amount is too large")
+    disc_amt = round(gross * disc / 100, 2)
+    after = round(gross - disc_amt, 2)
+    taxable = round(after / (1 + tax / 100), 2)
+    gst = round(after - taxable, 2)
+    sl = db().execute("SELECT COALESCE(MAX(sl),0)+1 FROM purchase_items WHERE shipment_id=?", (sid,)).fetchone()[0]
+    iid = db().execute(
+        "INSERT INTO purchase_items(shipment_id,sl,item_no,hsn,qty,mrp,rate,gross,disc_pct,disc_amt,after_disc,tax_pct,taxable,gst)"
+        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (sid, sl, item_no, hsn, qty, mrp, rate, gross, disc, disc_amt, after, tax, taxable, gst)).lastrowid
+    return jsonify(id=iid)
+
+@app.delete("/api/purchase-items/<int:iid>")
+def delete_item(iid):
+    db().execute("DELETE FROM purchase_items WHERE id=?", (iid,))
+    return jsonify(ok=True)
+
+@app.post("/api/vendors/<int:vid>/payments")
+def add_vpayment(vid):
+    if not db().execute("SELECT 1 FROM vendors WHERE id=?", (vid,)).fetchone():
+        raise BadInput("Vendor not found")
+    d = request.get_json(force=True) or {}
+    amt = num(d.get("amount"), "Amount paid")
+    total, paid, bal = vendor_totals(vid)
+    if amt <= 0:
+        raise BadInput("Enter the amount paid")
+    if amt > bal + 0.001:
+        raise BadInput(f"Amount is more than the balance still to pay ({indian(bal)})")
+    mode = d.get("mode") or "Cash"
+    if mode not in MODES:
+        raise BadInput("Choose a payment mode")
+    date = valid_date(d.get("date"))
+    ref = text_field(d.get("reference"), "Cheque / UTR / note", 60)
+    if ref and not re.fullmatch(ALNUM_RE, ref):
+        raise BadInput(f"Cheque / UTR / note: {ALNUM_MSG}")
+    message = text_field(d.get("message"), "Message", 200)     # free text: which shipment(s) this pays for
+    pid = db().execute("INSERT INTO vendor_payment_entries(vendor_id,date,amount,mode,reference,message) VALUES(?,?,?,?,?,?)",
+                       (vid, date, amt, mode, ref, message)).lastrowid
+    return jsonify(id=pid, balance=round(bal - amt, 2))
+
+@app.delete("/api/vendor-payments/<int:pid>")
+def delete_vpayment(pid):
+    db().execute("DELETE FROM vendor_payment_entries WHERE id=?", (pid,))
+    return jsonify(ok=True)
+
 # ---------------- Excel export (month-end / for the CA) ----------------
 @app.get("/api/export.xlsx")
 def export_xlsx():
@@ -571,6 +804,24 @@ def export_xlsx():
         "SELECT * FROM expenses WHERE date BETWEEN ? AND ? ORDER BY date, id", (frm, to))]
     fill(wb.create_sheet("Expenses"), ["Date", "Category", "Note", "Paid by", "Amount"], rows, [12, 20, 34, 10, 13], money="E", dates="A")
 
+    # Purchases (one row per item, with the GST split for the CA)
+    hdr = ["Vendor", "GST number", "Shipment", "Date", "Vendor invoice no.", "Item no.", "HSN", "Qty", "MRP", "Rate",
+           "Amount", "Disc %", "Disc amt", "After disc", "GST %", "Taxable", "GST"]
+    rows = [[r["vendor"], r["gstin"], r["shipment"], D(r["date"]), r["invoice_no"], r["item_no"], r["hsn"], r["qty"],
+             r["mrp"], r["rate"], r["gross"], r["disc_pct"], r["disc_amt"], r["after_disc"], r["tax_pct"], r["taxable"], r["gst"]]
+            for r in c.execute(
+                "SELECT v.name vendor, v.gstin, s.name shipment, s.date, s.invoice_no, i.* FROM purchase_items i "
+                "JOIN shipments s ON s.id=i.shipment_id JOIN vendors v ON v.id=s.vendor_id "
+                "WHERE s.date BETWEEN ? AND ? ORDER BY s.date, s.id, i.sl", (frm, to))]
+    fill(wb.create_sheet("Purchases"), hdr, rows,
+         [22, 18, 22, 12, 18, 14, 10, 8, 12, 12, 13, 9, 12, 13, 9, 13, 12], money="IJKMNPQ", dates="D")
+    # Payments made to vendors (one row per payment; the message says which shipment(s) it covers)
+    rows = [[D(r["date"]), r["vendor"], r["mode"], r["amount"], r["reference"], r["message"]] for r in c.execute(
+        "SELECT p.date, v.name vendor, p.mode, p.amount, p.reference, p.message FROM vendor_payment_entries p "
+        "JOIN vendors v ON v.id=p.vendor_id WHERE p.date BETWEEN ? AND ? ORDER BY p.date, p.id", (frm, to))]
+    fill(wb.create_sheet("Vendor payments"), ["Date", "Vendor", "Mode", "Amount", "Cheque / UTR", "Message (shipment)"],
+         rows, [12, 28, 10, 13, 22, 40], money="D", dates="A")
+
     buf = io.BytesIO(); wb.save(buf); buf.seek(0)
     name = f"bills-{request.args.get('from') or 'all'}-to-{request.args.get('to') or 'all'}.xlsx"
     return send_file(buf, as_attachment=True, download_name=name,
@@ -591,5 +842,6 @@ def backup():
 
 init()
 daily_backup()
+snapshot()
 if __name__ == "__main__":
     app.run(HOST, PORT)
