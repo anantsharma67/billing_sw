@@ -135,10 +135,5 @@
 </div></div>
 {% endfor %}
 
-{% if not saved %}<script>
-  if (new URLSearchParams(location.search).get('auto')) {
-    history.replaceState(null, '', location.pathname + (location.search.replace(/[?&]auto=1/, '').replace(/^&/, '?')));
-    window.addEventListener('load', () => setTimeout(() => window.print(), 300));
-  }
-</script>{% endif %}
+
 </body></html>
