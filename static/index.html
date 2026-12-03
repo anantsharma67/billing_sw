@@ -5,7 +5,7 @@
 <style>
   :root { --ink:#14283b; --blue:#245f96; --line:#cfd8e1; --bg:#eef2f6; --card:#fff; --muted:#5d6f80; --bad:#b3261e; --ok:#1b7f4b; }
   * { box-sizing: border-box; }
-  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.4 "Segoe UI", system-ui, Arial, sans-serif; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:14px/1.45 Arial, Helvetica, sans-serif; }
   header { background:var(--ink); color:#fff; display:flex; align-items:center; gap:20px; padding:0 20px; height:52px; }
   header h1 { font-size:17px; margin:0; font-weight:600; }
   nav { display:flex; gap:2px; height:100%; }
@@ -53,12 +53,26 @@
   .neg { color:var(--bad); } .pos { color:var(--ok); } .empty { color:var(--muted); padding:20px; text-align:center; }
   #toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:var(--ink); color:#fff; padding:10px 18px; border-radius:6px; display:none; }
   dialog { border:1px solid var(--line); border-radius:8px; padding:18px; width:340px; } dialog::backdrop { background:rgba(20,40,59,.4); }
+  .items-form { display:grid; grid-template-columns:repeat(7,1fr); gap:10px; align-items:end; }
+  .items-form.pay { grid-template-columns:repeat(4,1fr); }
+  .items table td, .items table th { font-size:13px; padding:4px 6px; }
+  #pi-prev { margin:10px 0; color:var(--muted); }
+  /* one font and one size scale across the whole app (inputs, buttons and tables included) */
+  * { font-family: Arial, Helvetica, sans-serif !important; }
+  h1 { font-size:20px; margin:0 0 12px; }
+  h2 { font-size:20px; }
+  h3 { font-size:16px; margin:0 0 10px; }
+  table, td { font-size:14px; }
+  th { font-size:13px; font-weight:700; }
+  label { font-size:13px; }
+  input, select, textarea, button { font-size:14px; }
+  .items table td, .items table th { font-size:13px; }
   @media (max-width:760px) { .g2,.g4 { grid-template-columns:1fr 1fr; } .totals { width:100%; } }
 </style></head>
 <body>
 <header>
   <h1>Clarion Billing</h1>
-  <nav id="tabs"><button data-t="new" class="on">New bill</button><button data-t="bills">Bills</button><button data-t="acc">Accounts</button></nav>
+  <nav id="tabs"><button data-t="new" class="on">New bill</button><button data-t="bills">Bills</button><button data-t="purch">Purchases</button><button data-t="acc">Accounts</button></nav>
   <a class="bk" href="/api/backup">Download backup</a>
 </header>
 <main>
@@ -69,7 +83,7 @@
       <b>Bill type</b>
       <label class="rad"><input type="radio" name="btype" value="standard" checked> Standard bill <small>invoice number is automatic</small></label>
       <label class="rad"><input type="radio" name="btype" value="custom"> Order bill <small>type your own invoice number</small></label>
-      <input id="invno" placeholder="Invoice number" maxlength="30" style="display:none;width:230px">
+      <input id="invno" placeholder="Invoice number" data-filter="alnum" maxlength="30" style="display:none;width:230px">
     </div>
     <div class="g2">
       <div><h3>Billed to</h3>
@@ -93,7 +107,7 @@
       <div class="l big"><span>Net amount</span><span id="net">0.00</span></div>
       <div style="border-top:1px solid var(--line);margin-top:6px;padding-top:6px"><span style="font-size:13px;color:var(--muted)">Payment received</span><div id="pays"></div>
         <button class="link" id="addpay" style="padding-left:0">Split payment</button></div>
-      <div class="l"><span>Balance (credit)</span><b id="bal">0.00</b></div>
+      <div class="l"><span>Balance due</span><b id="bal">0.00</b></div>
     </div>
     <div class="actions"><button id="saveonly">Save only</button><button id="save" class="primary">Save &amp; print</button></div>
   </div>
@@ -101,13 +115,14 @@
 
 <section id="bills">
   <div class="bar">
-    <label>Search <input id="bq" placeholder="Bill no. or customer"></label>
+    <label>Search <input id="bq" maxlength="60" placeholder="Bill no. or customer"></label>
     <label>From <input type="date" id="bf"></label><label>To <input type="date" id="bt"></label>
     <button id="bgo">Show</button>
   </div>
-  <div class="card" style="padding:6px 10px"><table><thead><tr><th>Invoice no.</th><th>Date</th><th>Customer</th><th class="num">Total</th><th class="num">Received</th><th>Paid by</th><th class="num">Balance</th><th></th></tr></thead><tbody id="blist"></tbody></table></div>
+  <div class="card" style="padding:6px 10px"><table><thead><tr><th>Invoice no.</th><th>Date</th><th>Customer</th><th class="num">Total</th><th class="num">Received</th><th>Paid by</th><th class="num">Balance due</th><th></th></tr></thead><tbody id="blist"></tbody></table></div>
 </section>
 
+<section id="purch"><div id="pv"></div></section>
 <section id="acc">
   <div class="sub" id="asub"><button data-a="sum" class="on">Summary</button><button data-a="day">Day book</button><button data-a="exp">Expenses</button><button data-a="out">Customer dues</button></div>
   <div class="bar" id="range">
@@ -144,6 +159,8 @@
 // Numbers only: strip letters and symbols as the person types, keep one decimal point, cap length.
 document.addEventListener('input', e => {
   const t = e.target;
+  const F = { digits: v => v.replace(/[^0-9]/g, ''), alnum: v => v.replace(/[^A-Za-z0-9 .\/_-]/g, ''), gst: v => v.replace(/[^A-Za-z0-9]/g, '').toUpperCase() };
+  if (t && t.dataset && F[t.dataset.filter]) { const v = F[t.dataset.filter](t.value); if (v !== t.value) t.value = v; return; }
   if (!t || t.getAttribute('inputmode') !== 'decimal') return;
   let v = t.value.replace(/[^0-9.]/g, '');
   const i = v.indexOf('.');
@@ -170,7 +187,7 @@ function toast(m) { const t = $('#toast'); t.textContent = m; t.style.display = 
 function showTab(t) {
   $$('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === t));
   $$('main > section').forEach(s => s.classList.toggle('on', s.id === t));
-  if (t === 'bills') loadBills(); if (t === 'acc') loadAcc();
+  if (t === 'bills') loadBills(); if (t === 'acc') loadAcc(); if (t === 'purch') showVendors();
 }
 $('#tabs').onclick = e => e.target.dataset.t && showTab(e.target.dataset.t);
 
@@ -299,11 +316,228 @@ async function save(print) {
   try {
     const items = $$('#lines tbody tr').map(tr => ({ description: tr.querySelector('.d').value, qty: tr.querySelector('.q').value, rate: tr.querySelector('.r').value }));
     const r = await api('/api/bills', { date: $('#dt').value, bill_name: $('#bn').value, bill_address: $('#ba').value, ship_name: $('#sn').value, ship_address: $('#sa').value, items, bill_type: curType(), invoice_no: $('#invno').value, discount: $('#dtype').value === 'amt' ? $('#disc').value : 0, discount_pct: $('#dtype').value === 'pct' ? $('#disc').value : 0, payments: $$('#pays .pr').map(r => ({ mode: r.querySelector('.pm').value, amount: r.querySelector('.pa').value, ref: r.querySelector('.pf').value })) });
-    if (w) w.location = `/bill/${r.id}/print?auto=1`;
+    if (w) w.location = `/bill/${r.id}/print`;
     toast('Saved ' + r.number); resetForm(); loadLists();
   } catch (e) { if (w) w.close(); alert(e.message); }
 }
 $('#save').onclick = () => save(true); $('#saveonly').onclick = () => save(false);
+
+/* ---------- purchases: vendors, shipments, items, vendor payments ---------- */
+let PV = { vendor: null, ship: null }, LAST = null;
+const FORMS = {
+  vendor: ['vn', 'vg', 'va', 'vp'],
+  shipment: ['shn', 'shd', 'shi'],
+  item: ['pi-no', 'pi-hsn', 'pi-qty', 'pi-mrp', 'pi-rate', 'pi-disc', 'pi-tax'],
+  pay: ['pp-date', 'pp-amt', 'pp-mode', 'pp-ref', 'pp-msg'],
+};
+const r2 = x => Math.round(x * 100) / 100;
+function calcItem(qty, rate, pct, tax) {
+  const gross = r2(qty * rate), disc = r2(gross * pct / 100), after = r2(gross - disc);
+  const taxable = r2(after / (1 + tax / 100));
+  return { gross, disc, after, taxable, gst: r2(after - taxable) };
+}
+function updatePreview() {
+  const p = $('#pi-prev'); if (!p) return;
+  const c = calcItem(+$('#pi-qty').value || 0, +$('#pi-rate').value || 0, +$('#pi-disc').value || 0, +$('#pi-tax').value || 0);
+  p.innerHTML = `Amount <b>${money(c.gross)}</b> · Discount <b>${money(c.disc)}</b> · After discount <b>${money(c.after)}</b> · Taxable <b>${money(c.taxable)}</b> · GST <b>${money(c.gst)}</b>`;
+}
+document.addEventListener('input', e => { if ((e.target.id || '').startsWith('pi-')) updatePreview(); });
+document.addEventListener('change', e => { if ((e.target.id || '').startsWith('pi-')) updatePreview(); });
+const TAXOPTS = t => [0, 5, 12, 18, 28].map(x => `<option value="${x}" ${x === t ? 'selected' : ''}>${x}%</option>`).join('');
+
+/* Session saving for purchase forms: typed values are kept in this browser until the entry is saved. */
+const scopeOf = f => f === 'vendor' ? '' : f === 'item' ? PV.ship : PV.vendor;
+const draftKey = (f, scope) => `purchdraft-${f}-${scope || ''}`;
+function formSave(f, scope) {
+  const o = {}; FORMS[f].forEach(i => { const el = $('#' + i); if (el) o[i] = el.value; });
+  try { localStorage.setItem(draftKey(f, scope), JSON.stringify(o)); } catch (e) {}
+}
+function formLoad(f, scope) {
+  let o = null;
+  try { o = JSON.parse(localStorage.getItem(draftKey(f, scope)) || 'null'); } catch (e) {}
+  if (!o) return;
+  FORMS[f].forEach(i => { const el = $('#' + i); if (el && o[i] !== undefined) el.value = o[i]; });
+}
+function formClear(f, scope) { try { localStorage.removeItem(draftKey(f, scope)); } catch (e) {} }
+function savePurchDraft(t) {
+  const id = t && t.id; if (!id) return;
+  for (const f of Object.keys(FORMS)) if (FORMS[f].includes(id)) { formSave(f, scopeOf(f)); return; }
+}
+document.addEventListener('input', e => savePurchDraft(e.target));
+document.addEventListener('change', e => savePurchDraft(e.target));
+
+const vendorBody = () => ({ name: $('#vn').value, gstin: $('#vg').value, address: $('#va').value, phone: $('#vp').value });
+const vendorEditBody = () => ({ name: $('#ve_n').value, gstin: $('#ve_g').value, address: $('#ve_a').value, phone: $('#ve_p').value });
+
+async function showVendors() {
+  PV = { vendor: null, ship: null };
+  const rows = await api('/api/vendors');
+  $('#pv').innerHTML = `
+  <div class="card"><h3>Add vendor</h3>
+    <div class="g4">
+      <label>Vendor name <input id="vn" maxlength="60"></label>
+      <label>GST number <input id="vg" data-filter="gst" maxlength="15" placeholder="e.g. 29AABFC1610P1ZG"></label>
+      <label>Address <input id="va" maxlength="200"></label>
+      <label>Phone number (10 digits) <input id="vp" data-filter="digits" inputmode="numeric" maxlength="10"></label>
+    </div>
+    <button id="vadd" class="primary">Save vendor</button>
+  </div>
+  <div class="card" style="padding:6px 10px"><table>
+    <thead><tr><th>Vendor</th><th>GST number</th><th>Phone</th><th class="num">Total purchased</th><th class="num">Still to pay</th></tr></thead>
+    <tbody>${rows.map(v => `<tr><td><button class="link" data-vendor="${v.id}">${esc(v.name)}</button></td><td>${esc(v.gstin)}</td><td>${esc(v.phone)}</td><td class="num">${money(v.total)}</td><td class="num ${v.balance > 0.004 ? 'neg' : ''}">${money(v.balance)}</td></tr>`).join('') || '<tr><td colspan="5" class="empty">No vendors yet. Add one above.</td></tr>'}</tbody>
+  </table></div>`;
+  formLoad('vendor', '');
+  $('#vn').focus();
+}
+
+async function openVendor(id) {
+  PV = { vendor: id, ship: null };
+  const d = await api('/api/vendors/' + id);
+  const v = d.vendor, S = d.shipments, P = d.payments;
+  $('#pv').innerHTML = `
+  <p><button class="link" id="back">← All vendors</button></p>
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;gap:20px;flex-wrap:wrap">
+      <div>
+        <h2 style="margin:0 0 6px">${esc(v.name)}</h2>
+        <div>GST number: <b>${esc(v.gstin) || '—'}</b></div>
+        <div>Phone: <b>${esc(v.phone) || '—'}</b></div>
+        <div>Address: <b>${esc(v.address) || '—'}</b></div>
+      </div>
+      <div style="text-align:right">
+        <div>Total purchased: <b>${money(d.total)}</b></div>
+        <div>Paid so far: <b>${money(d.paid)}</b></div>
+        <div style="font-size:20px;margin-top:4px">Still to pay: <b class="${d.balance > 0.004 ? 'neg' : 'pos'}">${money(d.balance)}</b></div>
+      </div>
+    </div>
+    <details style="margin-top:12px"><summary>Edit vendor details</summary>
+      <div class="g4" style="margin-top:10px">
+        <label>Vendor name <input id="ve_n" maxlength="60" value="${esc(v.name)}"></label>
+        <label>GST number <input id="ve_g" data-filter="gst" maxlength="15" value="${esc(v.gstin)}"></label>
+        <label>Address <input id="ve_a" maxlength="200" value="${esc(v.address)}"></label>
+        <label>Phone number (10 digits) <input id="ve_p" data-filter="digits" inputmode="numeric" maxlength="10" value="${esc(v.phone)}"></label>
+      </div>
+      <button id="vsave" class="primary">Save changes</button>
+    </details>
+  </div>
+
+  <div class="card"><h3>New shipment</h3>
+    <div class="g4">
+      <label>Shipment name <input id="shn" maxlength="60" placeholder="e.g. October stock"></label>
+      <label>Date <input type="date" id="shd" value="${today()}"></label>
+      <label>Vendor invoice no. <input id="shi" data-filter="alnum" maxlength="30"></label>
+      <div style="align-self:end"><button id="sadd" class="primary">Create shipment</button></div>
+    </div>
+  </div>
+  <div class="card" style="padding:6px 10px"><h3 style="margin:8px 4px">Shipments</h3><table>
+    <thead><tr><th>Shipment</th><th>Date</th><th>Invoice no.</th><th class="num">Items</th><th class="num">Invoice total</th><th></th></tr></thead>
+    <tbody>${S.map(s => `<tr><td><button class="link" data-ship="${s.id}">${esc(s.name)}</button></td><td class="nowrap">${dmy(s.date)}</td><td>${esc(s.invoice_no)}</td><td class="num">${s.item_count}</td><td class="num">${money(s.total)}</td><td><button class="link danger" data-act="del-ship" data-id="${s.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="6" class="empty">No shipments yet. Create one above.</td></tr>'}</tbody>
+  </table></div>
+
+  <div class="card"><h3>Record a payment to ${esc(v.name)}</h3>
+    <div class="items-form pay">
+      <label>Date<input type="date" id="pp-date" value="${today()}"></label>
+      <label>Amount<input id="pp-amt" type="text" inputmode="decimal" maxlength="12" value="${d.balance > 0.004 ? d.balance.toFixed(2) : ''}"></label>
+      <label>Paid by<select id="pp-mode">${MODES.map(m => `<option>${m}</option>`).join('')}</select></label>
+      <label>Cheque / UTR / note<input id="pp-ref" data-filter="alnum" maxlength="60"></label>
+    </div>
+    <label style="margin-top:10px">Message: which shipment(s) is this payment for?
+      <textarea id="pp-msg" rows="2" maxlength="200" placeholder="e.g. November 1 and October stock, or all shipments"></textarea>
+    </label>
+    <button id="padd" class="primary" style="margin-top:10px">Record payment</button>
+  </div>
+  <div class="card" style="padding:6px 10px"><h3 style="margin:8px 4px">Payment history</h3><table>
+    <thead><tr><th>Date</th><th class="num">Amount</th><th>Paid by</th><th>Cheque / UTR</th><th>For which shipment(s)</th><th></th></tr></thead>
+    <tbody>${P.map(p => `<tr><td class="nowrap">${dmy(p.date)}</td><td class="num">${money(p.amount)}</td><td>${esc(p.mode)}</td><td>${esc(p.reference)}</td><td>${esc(p.message)}</td><td><button class="link danger" data-act="del-pay" data-id="${p.id}">Remove</button></td></tr>`).join('') || '<tr><td colspan="6" class="empty">No payments recorded yet.</td></tr>'}</tbody>
+  </table></div>`;
+  formLoad('shipment', id);
+  formLoad('pay', id);
+  $('#shn').focus();
+}
+
+async function openShipment(id) {
+  PV.ship = id;
+  const d = await api('/api/shipments/' + id);
+  const s = d.shipment, I = d.items;
+  const keep = LAST || { hsn: '', disc: '', tax: 18 };
+  $('#pv').innerHTML = `
+  <p><button class="link" id="back2">← ${esc(s.vendor_name)}</button></p>
+  <div class="card">
+    <h2 style="margin:0 0 4px">${esc(s.name)}</h2>
+    <div>Date: <b>${dmy(s.date)}</b> · Vendor invoice no.: <b>${esc(s.invoice_no) || '—'}</b></div>
+    <div class="g4" style="margin-top:12px">
+      <div class="stat"><small>Taxable value</small><b>${money(s.taxable)}</b></div>
+      <div class="stat"><small>GST</small><b>${money(s.gst)}</b></div>
+      <div class="stat"><small>Invoice total (after discount)</small><b>${money(s.total)}</b></div>
+      <div class="stat"><small>Items</small><b>${s.item_count}</b></div>
+    </div>
+  </div>
+  <div class="card items" style="padding:6px 10px;overflow-x:auto"><h3 style="margin:8px 4px">Items</h3>
+    <table>
+      <thead><tr><th>#</th><th>Item no.</th><th>HSN</th><th class="num">Qty</th><th class="num">MRP</th><th class="num">Rate</th><th class="num">Amount</th><th class="num">Disc %</th><th class="num">Disc amt</th><th class="num">After disc</th><th class="num">GST %</th><th class="num">Taxable</th><th class="num">GST</th><th></th></tr></thead>
+      <tbody>${I.map(it => `<tr><td>${it.sl}</td><td>${esc(it.item_no)}</td><td>${esc(it.hsn)}</td><td class="num">${it.qty}</td><td class="num">${money(it.mrp)}</td><td class="num">${money(it.rate)}</td><td class="num">${money(it.gross)}</td><td class="num">${it.disc_pct}%</td><td class="num">${money(it.disc_amt)}</td><td class="num">${money(it.after_disc)}</td><td class="num">${it.tax_pct}%</td><td class="num">${money(it.taxable)}</td><td class="num">${money(it.gst)}</td><td><button class="link danger" data-act="del-item" data-id="${it.id}">Remove</button></td></tr>`).join('') || '<tr><td colspan="14" class="empty">No items yet.</td></tr>'}</tbody>
+    </table>
+  </div>
+  <div class="card"><h3>Add item</h3>
+    <div class="items-form">
+      <label>Item no.<input id="pi-no" data-filter="alnum" maxlength="20"></label>
+      <label>HSN<input id="pi-hsn" data-filter="digits" inputmode="numeric" maxlength="8" value="${esc(keep.hsn)}"></label>
+      <label>Qty<input id="pi-qty" type="text" inputmode="decimal" maxlength="10"></label>
+      <label>MRP<input id="pi-mrp" type="text" inputmode="decimal" maxlength="12"></label>
+      <label>Rate<input id="pi-rate" type="text" inputmode="decimal" maxlength="12"></label>
+      <label>Discount %<input id="pi-disc" type="text" inputmode="decimal" maxlength="6" value="${esc(keep.disc)}"></label>
+      <label>GST %<select id="pi-tax">${TAXOPTS(+keep.tax)}</select></label>
+    </div>
+    <div id="pi-prev"></div>
+    <button id="iadd" class="primary">Add item</button>
+  </div>`;
+  formLoad('item', id);
+  updatePreview();
+}
+
+$('#pv').onclick = async e => {
+  const b = e.target.closest('button'); if (!b) return;
+  const act = b.dataset.act, id = b.dataset.id;
+  try {
+    if (b.id === 'back') return showVendors();
+    if (b.id === 'back2') return openVendor(PV.vendor);
+    if (b.dataset.vendor) return openVendor(+b.dataset.vendor);
+    if (b.dataset.ship) return openShipment(+b.dataset.ship);
+    if (b.id === 'vadd') {
+      const r = await api('/api/vendors', vendorBody());
+      formClear('vendor', ''); toast('Vendor saved'); return openVendor(r.id);
+    }
+    if (b.id === 'vsave') {
+      await api('/api/vendors/' + PV.vendor, vendorEditBody(), 'PUT');
+      toast('Vendor updated'); return openVendor(PV.vendor);
+    }
+    if (b.id === 'sadd') {
+      const r = await api('/api/shipments', { vendor_id: PV.vendor, name: $('#shn').value, date: $('#shd').value, invoice_no: $('#shi').value });
+      formClear('shipment', PV.vendor); toast('Shipment created'); return openShipment(r.id);
+    }
+    if (act === 'del-ship' && confirm('Delete this shipment and all its items?')) {
+      await api('/api/shipments/' + id, null, 'DELETE'); toast('Shipment deleted'); return openVendor(PV.vendor);
+    }
+    if (b.id === 'iadd') {
+      const body = { item_no: $('#pi-no').value, hsn: $('#pi-hsn').value, qty: $('#pi-qty').value, mrp: $('#pi-mrp').value,
+                     rate: $('#pi-rate').value, disc_pct: $('#pi-disc').value, tax_pct: $('#pi-tax').value };
+      await api(`/api/shipments/${PV.ship}/items`, body);
+      formClear('item', PV.ship);
+      LAST = { hsn: body.hsn, disc: body.disc_pct, tax: body.tax_pct };
+      toast('Item added'); return openShipment(PV.ship);
+    }
+    if (act === 'del-item' && confirm('Remove this item?')) {
+      await api('/api/purchase-items/' + id, null, 'DELETE'); return openShipment(PV.ship);
+    }
+    if (b.id === 'padd') {
+      await api(`/api/vendors/${PV.vendor}/payments`, { date: $('#pp-date').value, amount: $('#pp-amt').value, mode: $('#pp-mode').value, reference: $('#pp-ref').value, message: $('#pp-msg').value });
+      formClear('pay', PV.vendor); toast('Payment recorded'); return openVendor(PV.vendor);
+    }
+    if (act === 'del-pay' && confirm('Remove this payment?')) {
+      await api('/api/vendor-payments/' + id, null, 'DELETE'); return openVendor(PV.vendor);
+    }
+  } catch (er) { alert(er.message); }
+};
 
 /* ---------- bills list ---------- */
 async function loadBills() {
@@ -325,8 +559,8 @@ $('#blist').onclick = async e => {
   if (b.dataset.act === 'del' && confirm(`Delete ${b.dataset.no} permanently?\n\nIts number will be free, so the next bill will use it. Only delete a bill that was entered by mistake. Its saved copy is moved to a "deleted" folder, not erased.`)) {
     try { await api(`/api/bills/${id}`, null, 'DELETE'); toast('Bill deleted'); loadBills(); } catch (er) { alert(er.message); }
   }
-  if (b.dataset.act === 'print') window.open(`/bill/${id}/print?auto=1`, '_blank');
-  if (b.dataset.act === 'dup') window.open(`/bill/${id}/print?auto=1&copy=duplicate`, '_blank');
+  if (b.dataset.act === 'print') window.open(`/bill/${id}/print`, '_blank');
+  if (b.dataset.act === 'dup') window.open(`/bill/${id}/print?copy=duplicate`, '_blank');
   if (b.dataset.act === 'pay') { payFor = id; $('#payt').textContent = 'Receive payment - ' + b.dataset.no; $('#pa').value = b.dataset.bal; $('#pd').value = today(); $('#pr').value = ''; $('#paydlg').showModal(); }
   if (b.dataset.act === 'void' && confirm(`Cancel ${b.dataset.no}?\n\nThe bill stays in the book marked CANCELLED (the number is not reused). Any money recorded against it is removed from the accounts - record a refund as an expense if you paid it back.`)) {
     await api(`/api/bills/${id}/void`, {}); toast('Bill cancelled'); loadBills();
