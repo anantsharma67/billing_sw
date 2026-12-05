@@ -73,6 +73,10 @@ def _init():
         if col not in cols:
             c.execute(f"ALTER TABLE bills ADD COLUMN {col} {ddl}")
     c.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_bills_number ON bills(number)")
+    cols = {r[1] for r in c.execute("PRAGMA table_info(shipments)")}
+    for col, ddl in (("amount", "REAL DEFAULT 0"), ("note", "TEXT DEFAULT ''")):
+        if col not in cols:
+            c.execute(f"ALTER TABLE shipments ADD COLUMN {col} {ddl}")
     check = c.execute("PRAGMA integrity_check").fetchone()[0]
     if check != "ok":
         print("WARNING: the database reported a problem:", check)
@@ -520,20 +524,16 @@ def outstanding():
         "WHERE b.status='active' AND b.total - COALESCE(p.paid,0) > 0.004 "
         "GROUP BY b.bill_name COLLATE NOCASE ORDER BY balance DESC")])
 
-# ---------------- purchases: vendors, shipments, items, vendor payments ----------------
+# ---------------- purchases: vendors, purchases (invoice amounts), vendor payments, ledger ----------------
 PURCH_SCHEMA = """
 CREATE TABLE IF NOT EXISTS vendors(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE COLLATE NOCASE,
   gstin TEXT DEFAULT '', address TEXT DEFAULT '', phone TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS shipments(id INTEGER PRIMARY KEY, vendor_id INTEGER NOT NULL REFERENCES vendors(id) ON DELETE CASCADE,
-  name TEXT NOT NULL, date TEXT NOT NULL, invoice_no TEXT DEFAULT '');
-CREATE TABLE IF NOT EXISTS purchase_items(id INTEGER PRIMARY KEY, shipment_id INTEGER NOT NULL REFERENCES shipments(id) ON DELETE CASCADE,
-  sl INTEGER, item_no TEXT, hsn TEXT DEFAULT '', qty REAL, mrp REAL, rate REAL, gross REAL, disc_pct REAL, disc_amt REAL,
-  after_disc REAL, tax_pct REAL, taxable REAL, gst REAL);
+  name TEXT NOT NULL, date TEXT NOT NULL, invoice_no TEXT DEFAULT '', amount REAL DEFAULT 0, note TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS vendor_payment_entries(id INTEGER PRIMARY KEY, vendor_id INTEGER NOT NULL REFERENCES vendors(id) ON DELETE CASCADE,
   date TEXT NOT NULL, amount REAL NOT NULL, mode TEXT DEFAULT 'Cash', reference TEXT DEFAULT '', message TEXT DEFAULT '');
 """
 GSTIN_RE = re.compile(r"^\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]$")
-TAX_RATES = (0, 5, 12, 18, 28)
 ALNUM_RE = r"[A-Za-z0-9][A-Za-z0-9 ./_-]*"   # letters and numbers, plus space . / _ - (must start with a letter or number)
 ALNUM_MSG = "use only letters, numbers, spaces and - . / _"
 
@@ -556,20 +556,21 @@ def vendor_fields(d):
         raise BadInput("Phone number must be exactly 10 digits, with no spaces or symbols")
     return name, gst, addr, phone
 
-SHIP_SQL = (
-    "SELECT s.*, v.name AS vendor_name, "
-    "(SELECT COUNT(*) FROM purchase_items i WHERE i.shipment_id=s.id) AS item_count, "
-    "(SELECT COALESCE(SUM(gross),0) FROM purchase_items i WHERE i.shipment_id=s.id) AS gross, "
-    "(SELECT COALESCE(SUM(after_disc),0) FROM purchase_items i WHERE i.shipment_id=s.id) AS total, "
-    "(SELECT COALESCE(SUM(taxable),0) FROM purchase_items i WHERE i.shipment_id=s.id) AS taxable, "
-    "(SELECT COALESCE(SUM(gst),0) FROM purchase_items i WHERE i.shipment_id=s.id) AS gst "
-    "FROM shipments s JOIN vendors v ON v.id=s.vendor_id "
-)
+def purchase_fields(d):
+    name = text_field(d.get("name"), "Purchase name", 60, required=True)
+    date = valid_date(d.get("date"))
+    inv = text_field(d.get("invoice_no"), "Vendor invoice number", 30)
+    if inv and not re.fullmatch(ALNUM_RE, inv):
+        raise BadInput(f"Vendor invoice number: {ALNUM_MSG}")
+    amt = num(d.get("amount"), "Purchase amount")
+    if amt <= 0:
+        raise BadInput("Enter the purchase amount (more than 0)")
+    note = text_field(d.get("note"), "Note", 200)
+    return name, date, inv, amt, note
 
 def vendor_totals(vid):
     """Everything bought from the vendor, what has been paid, and what is still due."""
-    total = db().execute("SELECT COALESCE(SUM(i.after_disc),0) FROM purchase_items i JOIN shipments s ON s.id=i.shipment_id "
-                         "WHERE s.vendor_id=?", (vid,)).fetchone()[0]
+    total = db().execute("SELECT COALESCE(SUM(amount),0) FROM shipments WHERE vendor_id=?", (vid,)).fetchone()[0]
     paid = db().execute("SELECT COALESCE(SUM(amount),0) FROM vendor_payment_entries WHERE vendor_id=?", (vid,)).fetchone()[0]
     return round(total, 2), round(paid, 2), round(total - paid, 2)
 
@@ -603,101 +604,73 @@ def edit_vendor(vid):
         raise BadInput(f"A vendor named '{name}' already exists")
     return jsonify(ok=True)
 
+@app.delete("/api/vendors/<int:vid>")
+def delete_vendor(vid):
+    if not db().execute("SELECT 1 FROM vendors WHERE id=?", (vid,)).fetchone():
+        raise BadInput("Vendor not found")
+    n = db().execute("SELECT (SELECT COUNT(*) FROM shipments WHERE vendor_id=?) + "
+                     "(SELECT COUNT(*) FROM vendor_payment_entries WHERE vendor_id=?)", (vid, vid)).fetchone()[0]
+    if n:
+        raise BadInput("This vendor has purchases or payments recorded, so it cannot be deleted. "
+                       "Delete those purchases and payments first, or use Edit to correct the vendor details.")
+    db().execute("DELETE FROM vendors WHERE id=?", (vid,))
+    return jsonify(ok=True)
+
 @app.get("/api/vendors/<int:vid>")
 def get_vendor(vid):
     v = db().execute("SELECT * FROM vendors WHERE id=?", (vid,)).fetchone()
     if not v:
         raise BadInput("Vendor not found")
     total, paid, bal = vendor_totals(vid)
-    ships = [dict(r) for r in db().execute(SHIP_SQL + "WHERE s.vendor_id=? ORDER BY s.date DESC, s.id DESC", (vid,))]
-    pays = [dict(r) for r in db().execute("SELECT * FROM vendor_payment_entries WHERE vendor_id=? ORDER BY date DESC, id DESC", (vid,))]
-    return jsonify(vendor=dict(v), total=total, paid=paid, balance=bal, shipments=ships, payments=pays)
+    purchases = [dict(r) for r in db().execute(
+        "SELECT * FROM shipments WHERE vendor_id=? ORDER BY date DESC, id DESC", (vid,))]
+    pays = [dict(r) for r in db().execute(
+        "SELECT * FROM vendor_payment_entries WHERE vendor_id=? ORDER BY date DESC, id DESC", (vid,))]
+    return jsonify(vendor=dict(v), total=total, paid=paid, balance=bal, purchases=purchases, payments=pays)
 
 @app.post("/api/shipments")
-def add_shipment():
+def add_purchase():
     d = request.get_json(force=True) or {}
     if not db().execute("SELECT 1 FROM vendors WHERE id=?", (d.get("vendor_id"),)).fetchone():
         raise BadInput("Choose a vendor first")
-    name = text_field(d.get("name"), "Shipment name", 60, required=True)
-    date = valid_date(d.get("date"))
-    inv = text_field(d.get("invoice_no"), "Invoice number", 30)
-    if inv and not re.fullmatch(ALNUM_RE, inv):
-        raise BadInput(f"Vendor invoice number: {ALNUM_MSG}")
-    sid = db().execute("INSERT INTO shipments(vendor_id,name,date,invoice_no) VALUES(?,?,?,?)",
-                       (d["vendor_id"], name, date, inv)).lastrowid
-    return jsonify(id=sid)
+    name, date, inv, amt, note = purchase_fields(d)
+    pid = db().execute("INSERT INTO shipments(vendor_id,name,date,invoice_no,amount,note) VALUES(?,?,?,?,?,?)",
+                       (d["vendor_id"], name, date, inv, amt, note)).lastrowid
+    return jsonify(id=pid)
 
-@app.get("/api/shipments/<int:sid>")
-def get_shipment(sid):
-    s = db().execute(SHIP_SQL + "WHERE s.id=?", (sid,)).fetchone()
-    if not s:
-        raise BadInput("Shipment not found")
-    items = [dict(r) for r in db().execute("SELECT * FROM purchase_items WHERE shipment_id=? ORDER BY sl", (sid,))]
-    return jsonify(shipment=dict(s), items=items)
+@app.put("/api/shipments/<int:sid>")
+def edit_purchase(sid):
+    old = db().execute("SELECT * FROM shipments WHERE id=?", (sid,)).fetchone()
+    if not old:
+        raise BadInput("Purchase not found")
+    name, date, inv, amt, note = purchase_fields(request.get_json(force=True) or {})
+    total, paid, _ = vendor_totals(old["vendor_id"])
+    if round(total - old["amount"] + amt, 2) < paid - 0.001:
+        raise BadInput(f"The vendor has already been paid {indian(paid)}. With this amount the purchases would be less than that. "
+                       "Edit or delete payments first.")
+    db().execute("UPDATE shipments SET name=?,date=?,invoice_no=?,amount=?,note=? WHERE id=?", (name, date, inv, amt, note, sid))
+    return jsonify(ok=True)
 
 @app.delete("/api/shipments/<int:sid>")
-def delete_shipment(sid):
-    if not db().execute("SELECT 1 FROM shipments WHERE id=?", (sid,)).fetchone():
-        raise BadInput("Shipment not found")
-    db().execute("DELETE FROM shipments WHERE id=?", (sid,))   # items go with it
+def delete_purchase(sid):
+    old = db().execute("SELECT * FROM shipments WHERE id=?", (sid,)).fetchone()
+    if not old:
+        raise BadInput("Purchase not found")
+    total, paid, _ = vendor_totals(old["vendor_id"])
+    if round(total - old["amount"], 2) < paid - 0.001:
+        raise BadInput(f"The vendor has already been paid {indian(paid)}, so this purchase cannot be removed yet. "
+                       "Edit or delete payments first.")
+    db().execute("DELETE FROM shipments WHERE id=?", (sid,))
     return jsonify(ok=True)
 
-@app.post("/api/shipments/<int:sid>/items")
-def add_item(sid):
-    if not db().execute("SELECT 1 FROM shipments WHERE id=?", (sid,)).fetchone():
-        raise BadInput("Shipment not found")
-    d = request.get_json(force=True) or {}
-    if db().execute("SELECT COUNT(*) FROM purchase_items WHERE shipment_id=?", (sid,)).fetchone()[0] >= 500:
-        raise BadInput("This shipment has too many items")
-    item_no = text_field(d.get("item_no"), "Item number", 20, required=True)
-    if not re.fullmatch(ALNUM_RE, item_no):
-        raise BadInput(f"Item number: {ALNUM_MSG}")
-    hsn = str(d.get("hsn") or "").strip()
-    if hsn and not re.fullmatch(r"\d{4,8}", hsn):
-        raise BadInput("HSN code should be 4 to 8 digits")
-    qty = num(d.get("qty"), "Quantity", 0, MAX_QTY, 3)
-    if qty <= 0:
-        raise BadInput("Quantity must be more than 0")
-    mrp = num(d.get("mrp"), "MRP", 0, MAX_MONEY)
-    rate = num(d.get("rate"), "Rate", 0, MAX_MONEY)
-    disc = num(d.get("disc_pct"), "Discount %", 0, 100)
-    try:
-        tax = float(str(d.get("tax_pct") or "18").strip())
-    except ValueError:
-        raise BadInput("Choose a GST rate")
-    if tax not in TAX_RATES:
-        raise BadInput("Choose a GST rate: 0, 5, 12, 18 or 28")
-    # Rate is the price the vendor bills after discount, GST included (matches the vendor invoices seen so far).
-    gross = round(qty * rate, 2)
-    if gross > MAX_MONEY:
-        raise BadInput("Amount is too large")
-    disc_amt = round(gross * disc / 100, 2)
-    after = round(gross - disc_amt, 2)
-    taxable = round(after / (1 + tax / 100), 2)
-    gst = round(after - taxable, 2)
-    sl = db().execute("SELECT COALESCE(MAX(sl),0)+1 FROM purchase_items WHERE shipment_id=?", (sid,)).fetchone()[0]
-    iid = db().execute(
-        "INSERT INTO purchase_items(shipment_id,sl,item_no,hsn,qty,mrp,rate,gross,disc_pct,disc_amt,after_disc,tax_pct,taxable,gst)"
-        " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-        (sid, sl, item_no, hsn, qty, mrp, rate, gross, disc, disc_amt, after, tax, taxable, gst)).lastrowid
-    return jsonify(id=iid)
-
-@app.delete("/api/purchase-items/<int:iid>")
-def delete_item(iid):
-    db().execute("DELETE FROM purchase_items WHERE id=?", (iid,))
-    return jsonify(ok=True)
-
-@app.post("/api/vendors/<int:vid>/payments")
-def add_vpayment(vid):
-    if not db().execute("SELECT 1 FROM vendors WHERE id=?", (vid,)).fetchone():
-        raise BadInput("Vendor not found")
-    d = request.get_json(force=True) or {}
+def payment_fields(d, vid, own_amount=0.0):
     amt = num(d.get("amount"), "Amount paid")
-    total, paid, bal = vendor_totals(vid)
+    _, _, bal = vendor_totals(vid)
+    available = round(bal + own_amount, 2)
     if amt <= 0:
         raise BadInput("Enter the amount paid")
-    if amt > bal + 0.001:
-        raise BadInput(f"Amount is more than the balance still to pay ({indian(bal)})")
+    if amt > available + 0.001:
+        raise BadInput(f"Amount is more than the balance still to pay ({indian(available)})")
     mode = d.get("mode") or "Cash"
     if mode not in MODES:
         raise BadInput("Choose a payment mode")
@@ -705,15 +678,62 @@ def add_vpayment(vid):
     ref = text_field(d.get("reference"), "Cheque / UTR / note", 60)
     if ref and not re.fullmatch(ALNUM_RE, ref):
         raise BadInput(f"Cheque / UTR / note: {ALNUM_MSG}")
-    message = text_field(d.get("message"), "Message", 200)     # free text: which shipment(s) this pays for
+    message = text_field(d.get("message"), "Message", 200)     # free text: which purchase(s) this pays for
+    return amt, mode, date, ref, message
+
+@app.post("/api/vendors/<int:vid>/payments")
+def add_vpayment(vid):
+    if not db().execute("SELECT 1 FROM vendors WHERE id=?", (vid,)).fetchone():
+        raise BadInput("Vendor not found")
+    amt, mode, date, ref, message = payment_fields(request.get_json(force=True) or {}, vid)
     pid = db().execute("INSERT INTO vendor_payment_entries(vendor_id,date,amount,mode,reference,message) VALUES(?,?,?,?,?,?)",
                        (vid, date, amt, mode, ref, message)).lastrowid
-    return jsonify(id=pid, balance=round(bal - amt, 2))
+    return jsonify(id=pid)
+
+@app.put("/api/vendor-payments/<int:pid>")
+def edit_vpayment(pid):
+    old = db().execute("SELECT * FROM vendor_payment_entries WHERE id=?", (pid,)).fetchone()
+    if not old:
+        raise BadInput("Payment not found")
+    amt, mode, date, ref, message = payment_fields(request.get_json(force=True) or {}, old["vendor_id"], old["amount"])
+    db().execute("UPDATE vendor_payment_entries SET date=?,amount=?,mode=?,reference=?,message=? WHERE id=?",
+                 (date, amt, mode, ref, message, pid))
+    return jsonify(ok=True)
 
 @app.delete("/api/vendor-payments/<int:pid>")
 def delete_vpayment(pid):
     db().execute("DELETE FROM vendor_payment_entries WHERE id=?", (pid,))
     return jsonify(ok=True)
+
+@app.get("/api/vendors/<int:vid>/ledger")
+def vendor_ledger(vid):
+    v = db().execute("SELECT * FROM vendors WHERE id=?", (vid,)).fetchone()
+    if not v:
+        raise BadInput("Vendor not found")
+    frm = valid_date(request.args.get("from")) if request.args.get("from") else "0000-01-01"
+    to = valid_date(request.args.get("to")) if request.args.get("to") else "9999-12-31"
+    c = db()
+    opening = round(
+        c.execute("SELECT COALESCE(SUM(amount),0) FROM shipments WHERE vendor_id=? AND date<?", (vid, frm)).fetchone()[0]
+        - c.execute("SELECT COALESCE(SUM(amount),0) FROM vendor_payment_entries WHERE vendor_id=? AND date<?", (vid, frm)).fetchone()[0], 2)
+    rows = []
+    for r in c.execute("SELECT id,date,name,invoice_no,amount FROM shipments WHERE vendor_id=? AND date BETWEEN ? AND ?", (vid, frm, to)):
+        part = f"Purchase: {r['name']}" + (f" (invoice {r['invoice_no']})" if r["invoice_no"] else "")
+        rows.append({"date": r["date"], "particulars": part, "type": "Purchase", "vch": f"P{r['id']}",
+                     "debit": 0.0, "credit": r["amount"], "_k": 0, "_id": r["id"]})
+    for r in c.execute("SELECT id,date,amount,mode,reference,message FROM vendor_payment_entries WHERE vendor_id=? AND date BETWEEN ? AND ?", (vid, frm, to)):
+        part = f"Paid by {r['mode']}" + (f" - {r['reference']}" if r["reference"] else "") + (f" ({r['message']})" if r["message"] else "")
+        rows.append({"date": r["date"], "particulars": part, "type": "Payment", "vch": f"V{r['id']}",
+                     "debit": r["amount"], "credit": 0.0, "_k": 1, "_id": r["id"]})
+    rows.sort(key=lambda x: (x["date"], x["_k"], x["_id"]))
+    running = opening
+    for r in rows:
+        running = round(running + r["credit"] - r["debit"], 2)
+        r["balance"] = running
+        del r["_k"], r["_id"]
+    return jsonify(vendor=v["name"], from_=frm if request.args.get("from") else "", to=to if request.args.get("to") else "",
+                   opening=opening, rows=rows, closing=running,
+                   debit_total=round(sum(r["debit"] for r in rows), 2), credit_total=round(sum(r["credit"] for r in rows), 2))
 
 # ---------------- Excel export (month-end / for the CA) ----------------
 @app.get("/api/export.xlsx")
@@ -804,22 +824,17 @@ def export_xlsx():
         "SELECT * FROM expenses WHERE date BETWEEN ? AND ? ORDER BY date, id", (frm, to))]
     fill(wb.create_sheet("Expenses"), ["Date", "Category", "Note", "Paid by", "Amount"], rows, [12, 20, 34, 10, 13], money="E", dates="A")
 
-    # Purchases (one row per item, with the GST split for the CA)
-    hdr = ["Vendor", "GST number", "Shipment", "Date", "Vendor invoice no.", "Item no.", "HSN", "Qty", "MRP", "Rate",
-           "Amount", "Disc %", "Disc amt", "After disc", "GST %", "Taxable", "GST"]
-    rows = [[r["vendor"], r["gstin"], r["shipment"], D(r["date"]), r["invoice_no"], r["item_no"], r["hsn"], r["qty"],
-             r["mrp"], r["rate"], r["gross"], r["disc_pct"], r["disc_amt"], r["after_disc"], r["tax_pct"], r["taxable"], r["gst"]]
-            for r in c.execute(
-                "SELECT v.name vendor, v.gstin, s.name shipment, s.date, s.invoice_no, i.* FROM purchase_items i "
-                "JOIN shipments s ON s.id=i.shipment_id JOIN vendors v ON v.id=s.vendor_id "
-                "WHERE s.date BETWEEN ? AND ? ORDER BY s.date, s.id, i.sl", (frm, to))]
-    fill(wb.create_sheet("Purchases"), hdr, rows,
-         [22, 18, 22, 12, 18, 14, 10, 8, 12, 12, 13, 9, 12, 13, 9, 13, 12], money="IJKMNPQ", dates="D")
-    # Payments made to vendors (one row per payment; the message says which shipment(s) it covers)
+    # Purchases (one row per purchase, the invoice amount)
+    rows = [[D(r["date"]), r["vendor"], r["name"], r["invoice_no"], r["amount"], r["note"]] for r in c.execute(
+        "SELECT s.date, v.name vendor, s.name, s.invoice_no, s.amount, s.note FROM shipments s "
+        "JOIN vendors v ON v.id=s.vendor_id WHERE s.date BETWEEN ? AND ? ORDER BY s.date, s.id", (frm, to))]
+    fill(wb.create_sheet("Purchases"), ["Date", "Vendor", "Purchase", "Vendor invoice no.", "Amount", "Note"],
+         rows, [12, 28, 24, 18, 13, 30], money="E", dates="A")
+    # Payments made to vendors (one row per payment; the message says which purchase(s) it covers)
     rows = [[D(r["date"]), r["vendor"], r["mode"], r["amount"], r["reference"], r["message"]] for r in c.execute(
         "SELECT p.date, v.name vendor, p.mode, p.amount, p.reference, p.message FROM vendor_payment_entries p "
         "JOIN vendors v ON v.id=p.vendor_id WHERE p.date BETWEEN ? AND ? ORDER BY p.date, p.id", (frm, to))]
-    fill(wb.create_sheet("Vendor payments"), ["Date", "Vendor", "Mode", "Amount", "Cheque / UTR", "Message (shipment)"],
+    fill(wb.create_sheet("Vendor payments"), ["Date", "Vendor", "Mode", "Amount", "Cheque / UTR", "Message (which purchase)"],
          rows, [12, 28, 10, 13, 22, 40], money="D", dates="A")
 
     buf = io.BytesIO(); wb.save(buf); buf.seek(0)
