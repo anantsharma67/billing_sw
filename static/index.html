@@ -378,17 +378,18 @@ async function showVendors() {
     <button id="vadd" class="primary">Save vendor</button>
   </div>
   <div class="card" style="padding:6px 10px"><table>
-    <thead><tr><th>Vendor</th><th>GST number</th><th>Phone</th><th class="num">Total purchased</th><th class="num">Still to pay</th></tr></thead>
-    <tbody>${rows.map(v => `<tr><td><button class="link" data-vendor="${v.id}">${esc(v.name)}</button></td><td>${esc(v.gstin)}</td><td>${esc(v.phone)}</td><td class="num">${money(v.total)}</td><td class="num ${v.balance > 0.004 ? 'neg' : ''}">${money(v.balance)}</td></tr>`).join('') || '<tr><td colspan="5" class="empty">No vendors yet. Add one above.</td></tr>'}</tbody>
+    <thead><tr><th>Vendor</th><th>GST number</th><th>Phone</th><th class="num">Total purchased</th><th class="num">Still to pay</th><th></th></tr></thead>
+    <tbody>${rows.map(v => `<tr><td><button class="link" data-vendor="${v.id}">${esc(v.name)}</button></td><td>${esc(v.gstin)}</td><td>${esc(v.phone)}</td><td class="num">${money(v.total)}</td><td class="num ${v.balance > 0.004 ? 'neg' : ''}">${money(v.balance)}</td><td class="nowrap"><button class="link" data-act="edit-v" data-id="${v.id}">Edit</button> <button class="link danger" data-act="del-v" data-id="${v.id}" data-name="${esc(v.name)}">Delete</button></td></tr>`).join('') || '<tr><td colspan="6" class="empty">No vendors yet. Add one above.</td></tr>'}</tbody>
   </table></div>`;
   formLoad('vendor', '');
   $('#vn').focus();
 }
 
-async function openVendor(id) {
+async function openVendor(id, editMode = false) {
   PV = { vendor: id, editP: null, editPay: null };
   const d = await api('/api/vendors/' + id);
-  const v = d.vendor, P = d.purchases, Y = d.payments;
+  if (!d.purchases) throw new Error('the software is an older version. Restart it and reload the page');
+  const v = d.vendor, P = d.purchases || [], Y = d.payments || [];
   $('#pv').innerHTML = `
   <p><button class="link" id="back">← All vendors</button></p>
   <div class="card">
@@ -470,11 +471,16 @@ async function openVendor(id) {
   </div>`;
   formLoad('purchase', id);
   formLoad('pay', id);
+  if (editMode) $('#vform').style.display = '';
   loadLedger();
 }
 
 async function loadLedger() {
   if (!PV.vendor || !$('#ltable')) return;
+  try { await renderLedger(); }
+  catch (e) { $('#ltable').innerHTML = `<p class="neg">The ledger could not load: ${esc(e.message)}. Restart the software and reload the page.</p>`; }
+}
+async function renderLedger() {
   const p = new URLSearchParams({ from: $('#lf').value, to: $('#lt').value });
   const d = await api(`/api/vendors/${PV.vendor}/ledger?${p}`);
   $('#ltable').innerHTML = `<table>
@@ -519,22 +525,28 @@ $('#pv').onclick = async e => {
   const b = e.target.closest('button'); if (!b) return;
   const act = b.dataset.act, id = b.dataset.id;
   try {
-    if (b.id === 'back') return showVendors();
-    if (b.dataset.vendor) return openVendor(+b.dataset.vendor);
+    if (b.id === 'back') return await showVendors();
+    if (b.dataset.vendor) return await openVendor(+b.dataset.vendor);
+    if (act === 'edit-v') return await openVendor(+id, true);
+    if (act === 'del-v') {
+      if (!confirm(`Delete vendor ${b.dataset.name}? This cannot be undone.`)) return;
+      await api('/api/vendors/' + id, null, 'DELETE');
+      toast('Vendor deleted'); return await showVendors();
+    }
     if (b.id === 'vadd') {
       const r = await api('/api/vendors', vendorBody());
-      formClear('vendor', ''); toast('Vendor saved'); return openVendor(r.id);
+      formClear('vendor', ''); toast('Vendor saved'); return await openVendor(r.id);
     }
     if (b.id === 'vedit') { $('#vform').style.display = $('#vform').style.display === 'none' ? '' : 'none'; return; }
     if (b.id === 'vcancel') { $('#vform').style.display = 'none'; return; }
     if (b.id === 'vsave') {
       await api('/api/vendors/' + PV.vendor, vendorEditBody(), 'PUT');
-      toast('Vendor details updated'); return openVendor(PV.vendor);
+      toast('Vendor details updated'); return await openVendor(PV.vendor);
     }
     if (b.id === 'vdel') {
       if (!confirm('Delete this vendor? This cannot be undone.')) return;
       await api('/api/vendors/' + PV.vendor, null, 'DELETE');
-      toast('Vendor deleted'); return showVendors();
+      toast('Vendor deleted'); return await showVendors();
     }
     if (b.id === 'psave') {
       if (PV.editP) {
@@ -544,12 +556,12 @@ $('#pv').onclick = async e => {
         await api('/api/shipments', { ...purchaseBody(), vendor_id: PV.vendor });
         formClear('purchase', PV.vendor); toast('Purchase saved');
       }
-      return openVendor(PV.vendor);
+      return await openVendor(PV.vendor);
     }
     if (b.id === 'pcancel') { resetPurchaseForm(); return; }
     if (act === 'edit-p') { const p = (await api('/api/vendors/' + PV.vendor)).purchases.find(x => x.id === +id); fillPurchase(p); return; }
     if (act === 'del-p' && confirm('Delete this purchase?')) {
-      await api('/api/shipments/' + id, null, 'DELETE'); toast('Purchase deleted'); return openVendor(PV.vendor);
+      await api('/api/shipments/' + id, null, 'DELETE'); toast('Purchase deleted'); return await openVendor(PV.vendor);
     }
     if (b.id === 'padd') {
       if (PV.editPay) {
@@ -559,14 +571,14 @@ $('#pv').onclick = async e => {
         await api(`/api/vendors/${PV.vendor}/payments`, paymentBody());
         formClear('pay', PV.vendor); toast('Payment recorded');
       }
-      return openVendor(PV.vendor);
+      return await openVendor(PV.vendor);
     }
-    if (b.id === 'pcancel2') { return openVendor(PV.vendor); }
+    if (b.id === 'pcancel2') { return await openVendor(PV.vendor); }
     if (act === 'edit-pay') { const p = (await api('/api/vendors/' + PV.vendor)).payments.find(x => x.id === +id); fillPayment(p); return; }
     if (act === 'del-pay' && confirm('Delete this payment?')) {
-      await api('/api/vendor-payments/' + id, null, 'DELETE'); toast('Payment deleted'); return openVendor(PV.vendor);
+      await api('/api/vendor-payments/' + id, null, 'DELETE'); toast('Payment deleted'); return await openVendor(PV.vendor);
     }
-    if (b.id === 'lshow') return loadLedger();
+    if (b.id === 'lshow') return await loadLedger();
     if (b.id === 'lprint') return window.print();
   } catch (er) { alert(er.message); }
 };
