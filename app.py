@@ -622,10 +622,13 @@ def get_vendor(vid):
     if not v:
         raise BadInput("Vendor not found")
     total, paid, bal = vendor_totals(vid)
+    # Lists follow the selected financial year; the totals and balance always count every year.
+    frm = valid_date(request.args.get("from")) if request.args.get("from") else "0000-01-01"
+    to = valid_date(request.args.get("to")) if request.args.get("to") else "9999-12-31"
     purchases = [dict(r) for r in db().execute(
-        "SELECT * FROM shipments WHERE vendor_id=? ORDER BY date DESC, id DESC", (vid,))]
+        "SELECT * FROM shipments WHERE vendor_id=? AND date BETWEEN ? AND ? ORDER BY date DESC, id DESC", (vid, frm, to))]
     pays = [dict(r) for r in db().execute(
-        "SELECT * FROM vendor_payment_entries WHERE vendor_id=? ORDER BY date DESC, id DESC", (vid,))]
+        "SELECT * FROM vendor_payment_entries WHERE vendor_id=? AND date BETWEEN ? AND ? ORDER BY date DESC, id DESC", (vid, frm, to))]
     return jsonify(vendor=dict(v), total=total, paid=paid, balance=bal, purchases=purchases, payments=pays)
 
 @app.post("/api/shipments")
