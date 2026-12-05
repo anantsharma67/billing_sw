@@ -79,7 +79,7 @@
 <header>
   <h1>Clarion Billing</h1>
   <nav id="tabs"><button data-t="new" class="on">New bill</button><button data-t="bills">Bills</button><button data-t="purch">Purchases</button><button data-t="acc">Accounts</button></nav>
-  <a class="bk" href="/api/backup">Download backup</a>
+  <div style="margin-left:auto;display:flex;gap:18px;align-items:center"><label style="color:#b9c7d6;font-size:13px">Financial year <select id="fysel" style="width:auto;padding:4px 8px"></select></label><a class="bk" href="/api/backup">Download backup</a></div>
 </header>
 <main>
 
@@ -122,7 +122,7 @@
 <section id="bills">
   <div class="bar">
     <label>Search <input id="bq" maxlength="60" placeholder="Bill no. or customer"></label>
-    <label>From <input type="date" id="bf"></label><label>To <input type="date" id="bt"></label>
+    <label>Month <select id="bm" style="width:auto"></select></label>
     <button id="bgo">Show</button>
   </div>
   <div class="card" style="padding:6px 10px"><table><thead><tr><th>Invoice no.</th><th>Date</th><th>Customer</th><th class="num">Total</th><th class="num">Received</th><th>Paid by</th><th class="num">Balance due</th><th></th></tr></thead><tbody id="blist"></tbody></table></div>
@@ -378,7 +378,7 @@ async function showVendors() {
     <button id="vadd" class="primary">Save vendor</button>
   </div>
   <div class="card" style="padding:6px 10px"><table>
-    <thead><tr><th>Vendor</th><th>GST number</th><th>Phone</th><th class="num">Total purchased</th><th class="num">Still to pay</th><th></th></tr></thead>
+    <thead><tr><th>Vendor</th><th>GST number</th><th>Phone</th><th class="num">Total purchased (all years)</th><th class="num">Still to pay (all years)</th><th></th></tr></thead>
     <tbody>${rows.map(v => `<tr><td><button class="link" data-vendor="${v.id}">${esc(v.name)}</button></td><td>${esc(v.gstin)}</td><td>${esc(v.phone)}</td><td class="num">${money(v.total)}</td><td class="num ${v.balance > 0.004 ? 'neg' : ''}">${money(v.balance)}</td><td class="nowrap"><button class="link" data-act="edit-v" data-id="${v.id}">Edit</button> <button class="link danger" data-act="del-v" data-id="${v.id}" data-name="${esc(v.name)}">Delete</button></td></tr>`).join('') || '<tr><td colspan="6" class="empty">No vendors yet. Add one above.</td></tr>'}</tbody>
   </table></div>`;
   formLoad('vendor', '');
@@ -387,7 +387,8 @@ async function showVendors() {
 
 async function openVendor(id, editMode = false) {
   PV = { vendor: id, editP: null, editPay: null };
-  const d = await api('/api/vendors/' + id);
+  const yr = fyRange(FY.year);
+  const d = await api(`/api/vendors/${id}?from=${yr.from}&to=${yr.to}`);
   if (!d.purchases) throw new Error('the software is an older version. Restart it and reload the page');
   const v = d.vendor, P = d.purchases || [], Y = d.payments || [];
   $('#pv').innerHTML = `
@@ -435,7 +436,7 @@ async function openVendor(id, editMode = false) {
       <button id="pcancel" class="link" style="display:none">Cancel edit</button>
     </div>
   </div>
-  <div class="card" style="padding:6px 10px"><h3 style="margin:8px 4px">Purchases</h3><table>
+  <div class="card" style="padding:6px 10px"><h3 style="margin:8px 4px">Purchases, ${fyLabel(FY.year)}</h3><table>
     <thead><tr><th>Purchase</th><th>Date</th><th>Vendor invoice no.</th><th class="num">Amount</th><th>Note</th><th></th></tr></thead>
     <tbody>${P.map(p => `<tr><td>${esc(p.name)}</td><td class="nowrap">${dmy(p.date)}</td><td>${esc(p.invoice_no)}</td><td class="num">${money(p.amount)}</td><td>${esc(p.note)}</td><td class="nowrap"><button class="link" data-act="edit-p" data-id="${p.id}">Edit</button> <button class="link danger" data-act="del-p" data-id="${p.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="6" class="empty">No purchases yet. Add one above.</td></tr>'}</tbody>
   </table></div>
@@ -455,15 +456,15 @@ async function openVendor(id, editMode = false) {
       <button id="pcancel2" class="link" style="display:none">Cancel edit</button>
     </div>
   </div>
-  <div class="card" style="padding:6px 10px"><h3 style="margin:8px 4px">Payment history</h3><table>
+  <div class="card" style="padding:6px 10px"><h3 style="margin:8px 4px">Payment history, ${fyLabel(FY.year)}</h3><table>
     <thead><tr><th>Date</th><th class="num">Amount</th><th>Paid by</th><th>Cheque / UTR</th><th>For which purchase(s)</th><th></th></tr></thead>
     <tbody>${Y.map(p => `<tr><td class="nowrap">${dmy(p.date)}</td><td class="num">${money(p.amount)}</td><td>${esc(p.mode)}</td><td>${esc(p.reference)}</td><td>${esc(p.message)}</td><td class="nowrap"><button class="link" data-act="edit-pay" data-id="${p.id}">Edit</button> <button class="link danger" data-act="del-pay" data-id="${p.id}">Delete</button></td></tr>`).join('') || '<tr><td colspan="6" class="empty">No payments recorded yet.</td></tr>'}</tbody>
   </table></div>
 
   <div class="card" id="ledger"><h3>Ledger: ${esc(v.name)}</h3>
     <div class="bar" style="margin-bottom:10px">
-      <label>From <input type="date" id="lf" value="${fyStart()}"></label>
-      <label>To <input type="date" id="lt" value="${today()}"></label>
+      <label>From <input type="date" id="lf" value="${yr.from}"></label>
+      <label>To <input type="date" id="lt" value="${yr.to}"></label>
       <button id="lshow">Show</button>
       <button id="lprint">Print</button>
     </div>
@@ -583,9 +584,46 @@ $('#pv').onclick = async e => {
   } catch (er) { alert(er.message); }
 };
 
+/* ---------- financial year (April to March) and months ---------- */
+const fyStartYear = d => (d.getMonth() >= 3 ? d.getFullYear() : d.getFullYear() - 1);
+const FY = { year: fyStartYear(new Date()) };             // the year we are in now, selected by default
+const fyRange = y => ({ from: `${y}-04-01`, to: `${y + 1}-03-31` });
+const fyLabel = y => `${y}-${String(y + 1).slice(2)}`;
+function fillFySelect() {
+  const cur = fyStartYear(new Date());
+  let opts = '';
+  for (let y = 2026; y <= cur + 5; y++) opts += `<option value="${y}">${fyLabel(y)}</option>`;   // starts at 2026-27, then one more year each April
+  $('#fysel').innerHTML = opts;
+  $('#fysel').value = String(FY.year);
+  $('#fysel').onchange = () => { FY.year = +$('#fysel').value; refreshPeriod(); };
+}
+function fillMonths() {
+  const y = FY.year, names = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const months = [];
+  for (let m = 4; m <= 12; m++) months.push([y, m]);
+  for (let m = 1; m <= 3; m++) months.push([y + 1, m]);
+  const keys = months.map(([yy, mm]) => `${yy}-${String(mm).padStart(2, '0')}`);
+  const n = new Date(), curKey = `${n.getFullYear()}-${String(n.getMonth() + 1).padStart(2, '0')}`;
+  $('#bm').innerHTML = `<option value="">All months, ${fyLabel(y)}</option>` +
+    months.map(([yy, mm], i) => `<option value="${keys[i]}">${names[mm - 1]} ${yy}</option>`).join('');
+  $('#bm').value = keys.includes(curKey) ? curKey : keys[keys.length - 1];   // current month, or March for past years
+  $('#bm').dataset.fy = String(y);
+}
+async function refreshPeriod() {
+  const tab = document.querySelector('#tabs button.on').dataset.t;
+  if (tab === 'bills') return loadBills();
+  if (tab === 'acc') { const r = fyRange(FY.year); $('#af').value = r.from; $('#at').value = r.to; return loadAcc(); }
+  if (tab === 'purch') return PV.vendor ? openVendor(PV.vendor) : showVendors();
+}
+
 /* ---------- bills list ---------- */
 async function loadBills() {
-  const p = new URLSearchParams({ q: $('#bq').value, from: $('#bf').value, to: $('#bt').value });
+  if (!$('#bm').options.length || $('#bm').dataset.fy !== String(FY.year)) fillMonths();
+  const mk = $('#bm').value;
+  let from, to;
+  if (mk) { const [yy, mm] = mk.split('-').map(Number); from = `${yy}-${String(mm).padStart(2, '0')}-01`; to = iso(new Date(yy, mm, 0)); }
+  else { from = fyRange(FY.year).from; to = fyRange(FY.year).to; }
+  const p = new URLSearchParams({ q: $('#bq').value, from, to });
   const rows = await api('/api/bills?' + p);
   $('#blist').innerHTML = rows.length ? rows.map(b => {
     const st = b.status === 'void' ? '<span class="pill void">Cancelled</span>' : b.balance > 0.004 ? '<span class="pill due">Due</span>' : '<span class="pill paid">Paid</span>';
@@ -676,6 +714,6 @@ $('#a-out').onclick = e => { const c = e.target.dataset.cust; if (c !== undefine
 
 /* ---------- start ---------- */
 if (!restoreDraft()) { $('#dt').value = today(); addPay(); addRow(); }
-loadLists(); preset('month'); $('#bn').focus();
+fillFySelect(); loadLists(); preset('month'); $('#bn').focus();
 </script>
 </body></html>
