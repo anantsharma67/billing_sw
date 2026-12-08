@@ -17,5 +17,18 @@ Categories=Office;
 EOF
 chmod +x "$DESK/Clarion Billing.desktop"
 chmod +x "$DIR/open-billing.sh"
-echo "Done. Double-click 'Clarion Billing' on the Desktop."
+cat > "$DESK/Fix Printer.desktop" <<EOT
+[Desktop Entry]
+Type=Application
+Name=Fix Printer
+Comment=Make the shop printer ready again
+Exec=sh "$DIR/fix-printer.sh"
+Path=$DIR
+Icon=printer
+Terminal=true
+Categories=Office;
+EOT
+chmod +x "$DESK/Fix Printer.desktop"
+chmod +x "$DIR/fix-printer.sh"
+echo "Done. Double-click 'Clarion Billing' on the Desktop. Use 'Fix Printer' if a bill will not print."
 echo "If it asks, right-click the icon and choose 'Allow Launching'."
