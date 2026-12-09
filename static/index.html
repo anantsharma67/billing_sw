@@ -68,10 +68,24 @@
   input, select, textarea, button { font-size:14px; }
   .items table td, .items table th { font-size:13px; }
   button.danger-btn { color:var(--bad); border-color:var(--bad); }
+  /* Printing a ledger: only the ledger, headed with the shop name. margin:0 stops the browser adding its own
+     header/footer (web address, page title, date, page count); the padding below is the real margin. */
+  #printarea { display:none; }
+  @page { margin:0; }
   @media print {
-    body * { visibility:hidden !important; }
-    #ledger, #ledger * { visibility:visible !important; }
-    #ledger { position:absolute; left:0; top:0; width:100%; border:0; box-shadow:none; }
+    body.printing > *:not(#printarea) { display:none !important; }
+    body.printing { background:#fff; }
+    body.printing #printarea { display:block; padding:14mm 12mm; color:#000; }
+    #printarea .phead { text-align:center; margin-bottom:10px; }
+    #printarea .pshop { font-size:22px; font-weight:700; }
+    #printarea .paddr { font-size:12px; margin-top:2px; }
+    #printarea .pperiod { text-align:center; font-size:12px; margin-bottom:10px; }
+    #printarea .card { border:0; padding:0; margin:0; background:#fff; }
+    #printarea .noprint { display:none !important; }
+    #printarea table, #printarea td, #printarea th { font-size:12px; color:#000; }
+    #printarea thead { display:table-header-group; }
+    #printarea tr { page-break-inside:avoid; }
+    * { -webkit-print-color-adjust:exact; print-color-adjust:exact; }
   }
   @media (max-width:760px) { .g2,.g4 { grid-template-columns:1fr 1fr; } .totals { width:100%; } }
 </style></head>
@@ -124,13 +138,17 @@
     <label>Search <input id="bq" maxlength="60" placeholder="Bill no. or customer"></label>
     <label>Month <select id="bm" style="width:auto"></select></label>
     <button id="bgo">Show</button>
+    <span style="margin-left:auto;display:flex;gap:8px">
+      <button id="bpdf" title="All bills of the selected month in one PDF, oldest first">Download PDF</button>
+      <button id="bzip" title="One PDF per bill, packed in a ZIP file">Download ZIP</button>
+    </span>
   </div>
   <div class="card" style="padding:6px 10px"><table><thead><tr><th>Invoice no.</th><th>Date</th><th>Customer</th><th class="num">Total</th><th class="num">Received</th><th>Paid by</th><th class="num">Balance due</th><th></th></tr></thead><tbody id="blist"></tbody></table></div>
 </section>
 
 <section id="purch"><div id="pv"></div></section>
 <section id="acc">
-  <div class="sub" id="asub"><button data-a="sum" class="on">Summary</button><button data-a="day">Day book</button><button data-a="exp">Expenses</button><button data-a="out">Customer dues</button></div>
+  <div class="sub" id="asub"><button data-a="sum" class="on">Summary</button><button data-a="day">Day book</button><button data-a="exp">Expenses</button><button data-a="out">Customer dues</button><button data-a="cled">Customer ledger</button></div>
   <div class="bar" id="range">
     <label>From <input type="date" id="af"></label><label>To <input type="date" id="at"></label>
     <button data-p="today">Today</button><button data-p="month">This month</button><button data-p="last">Last month</button><button data-p="fy">This financial year</button><button id="xl" class="primary">Download Excel</button>
@@ -146,6 +164,17 @@
     <div class="card" style="padding:6px 10px"><table><thead><tr><th>Date</th><th>Category</th><th>Note</th><th>Paid by</th><th class="num">Amount</th><th></th></tr></thead><tbody id="elist"></tbody></table></div>
   </div>
   <div id="a-out"></div>
+  <div id="a-cled" style="display:none">
+    <div class="card" id="cledger"><h3 id="cl-title">Customer ledger</h3>
+      <div class="bar noprint" style="margin-bottom:10px">
+        <label>Customer <input id="cl-name" list="custlist" maxlength="35" placeholder="Customer name (blank = walk-in)"></label>
+        <label>From <input type="date" id="cl-f"></label>
+        <label>To <input type="date" id="cl-t"></label>
+        <button id="cl-show">Show</button><button id="cl-print">Print</button>
+      </div>
+      <div id="cl-table"><p class="empty">Type a customer name above and press Show.</p></div>
+    </div>
+  </div>
 </section>
 </main>
 
@@ -235,9 +264,10 @@ function recalc() {
   const disc = Math.round((pct ? sub * Math.min(dv, 100) / 100 : Math.min(dv, sub)) * 100) / 100, net = Math.round((sub - disc) * 100) / 100;
   $('#discrow').style.display = pct && dv ? 'flex' : 'none'; $('#discamt').textContent = '- ' + money(disc);
   $('#sub').textContent = money(sub); $('#net').textContent = money(net);
-  const pr = $$('#pays .pr'), others = pr.slice(1).reduce((a, r) => a + (+r.querySelector('.pa').value || 0), 0);
-  if (!paidTouched && pr[0]) pr[0].querySelector('.pa').value = Math.max(Math.round((net - others) * 100) / 100, 0) || '';
-  const got = pr.reduce((a, r) => a + (+r.querySelector('.pa').value || 0), 0), bal = Math.round((net - got) * 100) / 100;
+  const pr = $$('#pays .pr'), paidOf = r => r.querySelector('.pm').value === 'Credit' ? 0 : (+r.querySelector('.pa').value || 0);
+  const others = pr.slice(1).reduce((a, r) => a + paidOf(r), 0);
+  if (!paidTouched && pr[0] && pr[0].querySelector('.pm').value !== 'Credit') pr[0].querySelector('.pa').value = Math.max(Math.round((net - others) * 100) / 100, 0) || '';
+  const got = pr.reduce((a, r) => a + paidOf(r), 0), bal = Math.round((net - got) * 100) / 100;
   $('#bal').textContent = money(bal); $('#bal').className = bal < 0 ? 'neg' : '';
   updateLimit(); scheduleDraft();
 }
@@ -250,6 +280,7 @@ function setType(t) {
 $$('input[name=btype]').forEach(r => r.onchange = () => { setType(curType()); if (curType() === 'custom') $('#invno').focus(); });
 $('#disc').oninput = recalc; $('#dtype').onchange = recalc;
 const MODES = ['Cash', 'UPI', 'Card', 'Cheque', 'NEFT'];
+const BILL_MODES = [...MODES, 'Credit'];   // only a customer bill can be sold on Credit (not received yet)
 const LIMIT = 10, DRAFT = 'clarion-billing-draft';
 let restoring = false, draftTimer = null;
 const rowCount = () => $$('#lines tbody tr').length;
@@ -301,9 +332,14 @@ document.addEventListener('change', e => { if (e.target.closest && e.target.clos
 const REFHINT = { UPI: 'UPI ref (optional)', Cheque: 'Cheque no.', NEFT: 'UTR / ref' };
 function addPay() {
   const d = document.createElement('div'); d.className = 'pr';
-  d.innerHTML = `<select class="pm">${MODES.map(m => `<option>${m}</option>`).join('')}</select><input class="pa" type="text" inputmode="decimal" autocomplete="off" maxlength="12" placeholder="Amount"><input class="pf" maxlength="40" style="visibility:hidden"><button class="link danger" tabindex="-1">Remove</button>`;
+  d.innerHTML = `<select class="pm">${BILL_MODES.map(m => `<option>${m}</option>`).join('')}</select><input class="pa" type="text" inputmode="decimal" autocomplete="off" maxlength="12" placeholder="Amount"><input class="pf" maxlength="40" style="visibility:hidden"><button class="link danger" tabindex="-1">Remove</button>`;
   const sel = d.querySelector('.pm'), pf = d.querySelector('.pf'), pa = d.querySelector('.pa'), first = !$('#pays .pr');
-  sel.onchange = () => { pf.style.visibility = REFHINT[sel.value] ? 'visible' : 'hidden'; pf.placeholder = REFHINT[sel.value] || ''; };
+  sel.onchange = () => {
+    const cr = sel.value === 'Credit';              // credit = nothing received now; the amount stays as balance due
+    pa.disabled = cr; pa.placeholder = cr ? 'On credit' : 'Amount'; if (cr) pa.value = '';
+    pf.style.visibility = REFHINT[sel.value] ? 'visible' : 'hidden'; pf.placeholder = REFHINT[sel.value] || '';
+    recalc();
+  };
   pa.oninput = () => { if (d === $('#pays .pr')) paidTouched = true; recalc(); };
   d.querySelector('button').onclick = () => { if ($$('#pays .pr').length > 1) { d.remove(); if (!$('#pays .pr')) return; recalc(); } else { pa.value = ''; paidTouched = true; recalc(); } };
   $('#pays').append(d); recalc(); if (!first) pa.focus();
@@ -329,6 +365,21 @@ async function save(print) {
   } catch (e) { if (w) w.close(); alert(e.message); }
 }
 $('#save').onclick = () => save(true); $('#saveonly').onclick = () => save(false);
+
+/* ---------- printing a ledger: shop name on top, no buttons, no browser header/footer ---------- */
+async function printCard(card, periodText) {
+  let shop = { name: '', address: '' };
+  try { shop = await api('/api/shop'); } catch (e) {}
+  $('#printarea')?.remove();
+  const area = document.createElement('div'); area.id = 'printarea';
+  area.innerHTML = `<div class="phead"><div class="pshop">${esc(shop.name)}</div><div class="paddr">${esc(shop.address)}</div></div><div class="pperiod">${esc(periodText)}</div>`;
+  area.appendChild(card.cloneNode(true));
+  document.body.appendChild(area); document.body.classList.add('printing');
+  const oldTitle = document.title; document.title = shop.name || oldTitle;
+  const done = () => { window.removeEventListener('afterprint', done); document.body.classList.remove('printing'); document.title = oldTitle; area.remove(); };
+  window.addEventListener('afterprint', done);
+  window.print();
+}
 
 /* ---------- purchases: vendors, purchases, vendor payments, ledger ---------- */
 let PV = { vendor: null, editP: null, editPay: null };
@@ -462,7 +513,7 @@ async function openVendor(id, editMode = false) {
   </table></div>
 
   <div class="card" id="ledger"><h3>Ledger: ${esc(v.name)}</h3>
-    <div class="bar" style="margin-bottom:10px">
+    <div class="bar noprint" style="margin-bottom:10px">
       <label>From <input type="date" id="lf" value="${yr.from}"></label>
       <label>To <input type="date" id="lt" value="${yr.to}"></label>
       <button id="lshow">Show</button>
@@ -580,7 +631,7 @@ $('#pv').onclick = async e => {
       await api('/api/vendor-payments/' + id, null, 'DELETE'); toast('Payment deleted'); return await openVendor(PV.vendor);
     }
     if (b.id === 'lshow') return await loadLedger();
-    if (b.id === 'lprint') return window.print();
+    if (b.id === 'lprint') return await printCard($('#ledger'), `Period: ${dmy($('#lf').value)} to ${dmy($('#lt').value)}`);
   } catch (er) { alert(er.message); }
 };
 
@@ -617,19 +668,35 @@ async function refreshPeriod() {
 }
 
 /* ---------- bills list ---------- */
-async function loadBills() {
+function billRange() {                       // the month chosen in the Bills tab (or the whole financial year)
   if (!$('#bm').options.length || $('#bm').dataset.fy !== String(FY.year)) fillMonths();
   const mk = $('#bm').value;
-  let from, to;
-  if (mk) { const [yy, mm] = mk.split('-').map(Number); from = `${yy}-${String(mm).padStart(2, '0')}-01`; to = iso(new Date(yy, mm, 0)); }
-  else { from = fyRange(FY.year).from; to = fyRange(FY.year).to; }
+  if (mk) { const [yy, mm] = mk.split('-').map(Number); return { from: `${yy}-${String(mm).padStart(2, '0')}-01`, to: iso(new Date(yy, mm, 0)) }; }
+  return fyRange(FY.year);
+}
+async function downloadFile(url) {           // fetch first so a problem shows as a message, not as an ugly error page
+  try {
+    const r = await fetch(url);
+    if (!r.ok) { let m = 'Could not download'; try { m = (await r.json()).error || m; } catch (_) {} throw new Error(m); }
+    const blob = await r.blob();
+    const name = /filename="?([^";]+)"?/.exec(r.headers.get('Content-Disposition') || '')?.[1] || 'download';
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    toast('Downloaded ' + name);
+  } catch (e) { alert(e.message); }
+}
+$('#bpdf').onclick = () => { const r = billRange(); downloadFile('/api/bills/pdf?' + new URLSearchParams(r)); };
+$('#bzip').onclick = () => { const r = billRange(); downloadFile('/api/bills/pdf?' + new URLSearchParams({ ...r, zip: 1 })); };
+async function loadBills() {
+  if (!$('#bm').options.length || $('#bm').dataset.fy !== String(FY.year)) fillMonths();
+  const { from, to } = billRange();
   const p = new URLSearchParams({ q: $('#bq').value, from, to });
   const rows = await api('/api/bills?' + p);
   $('#blist').innerHTML = rows.length ? rows.map(b => {
     const st = b.status === 'void' ? '<span class="pill void">Cancelled</span>' : b.balance > 0.004 ? '<span class="pill due">Due</span>' : '<span class="pill paid">Paid</span>';
     return `<tr><td class="nowrap">${esc(b.number)} ${st}${b.bill_type === 'custom' ? ' <span class="pill order">Order</span>' : ''}</td><td class="nowrap">${dmy(b.date)}</td><td>${esc(b.bill_name) || '<span style="color:var(--muted)">Walk-in</span>'}</td>
       <td class="num">${money(b.total)}</td><td class="num">${money(b.paid)}</td><td style="font-size:13px">${esc(b.modes)}</td><td class="num">${money(b.balance)}</td>
-      <td class="nowrap"><button class="link" data-act="print" data-id="${b.id}">Print</button><button class="link" data-act="dup" data-id="${b.id}">Duplicate</button>
+      <td class="nowrap"><button class="link" data-act="print" data-id="${b.id}">Print</button><button class="link" data-act="pdf" data-id="${b.id}">PDF</button><button class="link" data-act="dup" data-id="${b.id}">Duplicate</button>
       ${b.status === 'active' && b.balance > 0.004 ? `<button class="link" data-act="pay" data-id="${b.id}" data-bal="${b.balance}" data-no="${esc(b.number)}">Receive</button>` : ''}
       ${b.status === 'active' ? `<button class="link danger" data-act="void" data-id="${b.id}" data-no="${esc(b.number)}">Cancel</button>` : ''}${b.status === 'void' ? `<button class="link danger" data-act="del" data-id="${b.id}" data-no="${esc(b.number)}">Delete</button>` : ''}</td></tr>`;
   }).join('') : '<tr><td colspan="8" class="empty">No bills found.</td></tr>';
@@ -642,6 +709,7 @@ $('#blist').onclick = async e => {
     try { await api(`/api/bills/${id}`, null, 'DELETE'); toast('Bill deleted'); loadBills(); } catch (er) { alert(er.message); }
   }
   if (b.dataset.act === 'print') window.open(`/bill/${id}/print`, '_blank');
+  if (b.dataset.act === 'pdf') downloadFile(`/bill/${id}/pdf`);
   if (b.dataset.act === 'dup') window.open(`/bill/${id}/print?copy=duplicate`, '_blank');
   if (b.dataset.act === 'pay') { payFor = id; $('#payt').textContent = 'Receive payment - ' + b.dataset.no; $('#pa').value = b.dataset.bal; $('#pd').value = today(); $('#pr').value = ''; $('#paydlg').showModal(); }
   if (b.dataset.act === 'void' && confirm(`Cancel ${b.dataset.no}?\n\nThe bill stays in the book marked CANCELLED (the number is not reused). Any money recorded against it is removed from the accounts - record a refund as an expense if you paid it back.`)) {
@@ -670,8 +738,9 @@ $('#af').onchange = $('#at').onchange = () => loadAcc();
 $('#asub').onclick = e => { if (!e.target.dataset.a) return; sub = e.target.dataset.a; loadAcc(); };
 async function loadAcc() {
   $$('#asub button').forEach(b => b.classList.toggle('on', b.dataset.a === sub));
-  ['sum', 'day', 'exp', 'out'].forEach(k => $('#a-' + k).style.display = k === sub ? 'block' : 'none');
-  $('#range').style.display = sub === 'out' ? 'none' : 'flex';
+  ['sum', 'day', 'exp', 'out', 'cled'].forEach(k => $('#a-' + k).style.display = k === sub ? 'block' : 'none');
+  $('#range').style.display = (sub === 'out' || sub === 'cled') ? 'none' : 'flex';
+  if (sub === 'cled' && !$('#cl-f').value) { const r = fyRange(FY.year); $('#cl-f').value = r.from; $('#cl-t').value = r.to; }
   const { f, t } = range(), q = `from=${f}&to=${t}`;
   if (sub === 'sum') {
     const s = await api('/api/summary?' + q), modes = Object.entries(s.received);
@@ -700,9 +769,9 @@ async function loadAcc() {
   }
   if (sub === 'out') {
     const rows = await api('/api/outstanding'), tot = rows.reduce((a, r) => a + r.balance, 0);
-    $('#a-out').innerHTML = `<div class="card" style="padding:6px 10px"><table><thead><tr><th>Customer</th><th>Open bills</th><th>Oldest bill</th><th class="num">Balance due</th></tr></thead><tbody>` +
-      (rows.map(r => `<tr><td><button class="link" data-cust="${esc(r.name)}">${esc(r.name) || 'Walk-in'}</button></td><td>${r.bills}</td><td>${dmy(r.oldest)}</td><td class="num">${money(r.balance)}</td></tr>`).join('') || '<tr><td colspan="4" class="empty">No pending dues.</td></tr>') +
-      `</tbody><tfoot><tr><td colspan="3"><b>Total</b></td><td class="num"><b>${money(tot)}</b></td></tr></tfoot></table></div>`;
+    $('#a-out').innerHTML = `<div class="card" style="padding:6px 10px"><table><thead><tr><th>Customer</th><th>Open bills</th><th>Oldest bill</th><th class="num">Balance due</th><th></th></tr></thead><tbody>` +
+      (rows.map(r => `<tr><td><button class="link" data-cust="${esc(r.name)}">${esc(r.name) || 'Walk-in'}</button></td><td>${r.bills}</td><td>${dmy(r.oldest)}</td><td class="num">${money(r.balance)}</td><td><button class="link" data-cled="${esc(r.name)}">Ledger</button></td></tr>`).join('') || '<tr><td colspan="5" class="empty">No pending dues.</td></tr>') +
+      `</tbody><tfoot><tr><td colspan="3"><b>Total</b></td><td class="num"><b>${money(tot)}</b></td><td></td></tr></tfoot></table></div>`;
   }
 }
 $('#eadd').onclick = async () => {
@@ -710,7 +779,30 @@ $('#eadd').onclick = async () => {
   catch (e) { alert(e.message); }
 };
 $('#elist').onclick = async e => { const id = e.target.dataset.del; if (id && confirm('Delete this expense?')) { await api('/api/expenses/' + id, null, 'DELETE'); loadAcc(); } };
-$('#a-out').onclick = e => { const c = e.target.dataset.cust; if (c !== undefined) { $('#bq').value = c; showTab('bills'); } };
+$('#a-out').onclick = e => {
+  const c = e.target.dataset.cust; if (c !== undefined) { $('#bq').value = c; showTab('bills'); }
+  const l = e.target.dataset.cled; if (l !== undefined) { $('#cl-name').value = l; sub = 'cled'; loadAcc(); loadCledger(); }
+};
+async function loadCledger() {
+  const p = new URLSearchParams({ name: $('#cl-name').value, from: $('#cl-f').value, to: $('#cl-t').value });
+  try {
+    const d = await api('/api/customers/ledger?' + p);
+    $('#cl-title').textContent = 'Ledger: ' + d.customer;
+    $('#cl-table').innerHTML = `<table>
+      <thead><tr><th>Date</th><th>Particulars</th><th>Type</th><th>Voucher</th><th class="num">Billed (Dr)</th><th class="num">Received (Cr)</th><th class="num">Balance (they owe)</th></tr></thead>
+      <tbody>
+        <tr><td colspan="6"><b>Opening balance</b></td><td class="num"><b>${money(d.opening)}</b></td></tr>
+        ${d.rows.map(r => `<tr><td class="nowrap">${dmy(r.date)}</td><td>${esc(r.particulars)}</td><td>${r.type}</td><td class="nowrap">${esc(r.vch)}</td><td class="num">${r.debit ? money(r.debit) : ''}</td><td class="num">${r.credit ? money(r.credit) : ''}</td><td class="num">${money(r.balance)}</td></tr>`).join('') || '<tr><td colspan="7" class="empty">No entries in this period.</td></tr>'}
+      </tbody>
+      <tfoot>
+        <tr><td colspan="4"><b>Totals for the period</b></td><td class="num"><b>${money(d.debit_total)}</b></td><td class="num"><b>${money(d.credit_total)}</b></td><td></td></tr>
+        <tr><td colspan="6"><b>Closing balance (customer owes)</b></td><td class="num"><b>${money(d.closing)}</b></td></tr>
+      </tfoot></table>`;
+  } catch (e) { $('#cl-table').innerHTML = `<p class="neg">The ledger could not load: ${esc(e.message)}</p>`; }
+}
+$('#cl-show').onclick = loadCledger;
+$('#cl-name').onkeydown = e => e.key === 'Enter' && loadCledger();
+$('#cl-print').onclick = () => printCard($('#cledger'), `Period: ${dmy($('#cl-f').value)} to ${dmy($('#cl-t').value)}`);
 
 /* ---------- start ---------- */
 if (!restoreDraft()) { $('#dt').value = today(); addPay(); addRow(); }
