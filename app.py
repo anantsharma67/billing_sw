@@ -17,6 +17,7 @@ SHOP = {
     "gstin": "",
 }
 MODES = ["Cash", "UPI", "Card", "Cheque", "NEFT"]   # payment modes accepted
+BILL_MODES = MODES + ["Credit"]   # a bill can also be sold on Credit: that part is simply not received yet
 FIRST_NUMBER = 1        # first invoice number of a financial year (set to continue your manual book)
 ROWS_PER_PAGE = 10      # item lines per A5 page; more items => extra pages automatically
 HOST, PORT = "127.0.0.1", 5000   # 127.0.0.1 = this computer only. Use "0.0.0.0" to allow other devices on shop wifi.
@@ -234,6 +235,63 @@ def render_bill(bid, copy="original", saved=False):
 def print_bill(bid):
     return render_bill(bid, request.args.get("copy", "original"))
 
+# ---------------- PDF downloads (one bill, or a whole month / year) ----------------
+def _pdf_support():
+    try:
+        import pdf_bill
+        return pdf_bill
+    except ImportError:
+        raise BadInput("PDF download needs one extra component. Close the software, then run:  venv/bin/pip install reportlab  "
+                       "(Windows: venv\\Scripts\\pip install reportlab) and start it again.")
+
+def _bill_data(bid):
+    c = db()
+    b = c.execute("SELECT * FROM bills WHERE id=?", (bid,)).fetchone()
+    items = [dict(r) for r in c.execute("SELECT * FROM bill_items WHERE bill_id=? ORDER BY sl", (bid,))]
+    return b, items
+
+def _pdf_name(b):
+    return re.sub(r"[^A-Za-z0-9._-]+", "-", b["number"]).strip("-") + ("-CANCELLED" if b["status"] == "void" else "")
+
+@app.get("/bill/<int:bid>/pdf")
+def bill_pdf(bid):
+    import io
+    pdf = _pdf_support()
+    b, items = _bill_data(bid)
+    if not b:
+        abort(404)
+    data = pdf.bills_pdf(SHOP, [(b, items)], ROWS_PER_PAGE, indian, amount_words,
+                         request.args.get("copy", "original").upper())
+    return send_file(io.BytesIO(data), mimetype="application/pdf", as_attachment=not request.args.get("view"),
+                     download_name=_pdf_name(b) + ".pdf")
+
+@app.get("/api/bills/pdf")
+def bills_pdf_range():
+    """All bills between from and to (cancelled ones included, marked CANCELLED), oldest first.
+    Default: one combined PDF. With zip=1: a ZIP holding one PDF per bill."""
+    import io, zipfile
+    pdf = _pdf_support()
+    frm, to = valid_date(request.args.get("from")), valid_date(request.args.get("to"))
+    ids = [r["id"] for r in db().execute("SELECT id FROM bills WHERE date BETWEEN ? AND ? ORDER BY date, id", (frm, to))]
+    if not ids:
+        raise BadInput("There are no bills in this period")
+    data = [_bill_data(i) for i in ids]
+    label = frm[:7] if frm[:7] == to[:7] and frm[8:] == "01" else f"{frm}-to-{to}"
+    if request.args.get("zip"):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            used = set()
+            for b, items in data:
+                name = _pdf_name(b) + ".pdf"
+                if name in used:                       # two custom bills may share a number
+                    name = f"{_pdf_name(b)}__{b['id']}.pdf"
+                used.add(name)
+                z.writestr(name, pdf.bills_pdf(SHOP, [(b, items)], ROWS_PER_PAGE, indian, amount_words))
+        buf.seek(0)
+        return send_file(buf, mimetype="application/zip", as_attachment=True, download_name=f"bills-{label}.zip")
+    out = pdf.bills_pdf(SHOP, data, ROWS_PER_PAGE, indian, amount_words)
+    return send_file(io.BytesIO(out), mimetype="application/pdf", as_attachment=True, download_name=f"bills-{label}.pdf")
+
 # ---------------- permanent copies + backups ----------------
 COPIES_DIR = os.path.join(BASE, "data", "bill_copies")
 BACKUP_DIR = os.path.join(BASE, "data", "backups")
@@ -304,10 +362,12 @@ def create_bill():
     total = round(subtotal - discount, 2)
     pays = []
     for p in d.get("payments") or []:
+        if p.get("mode") == "Credit":      # sold on credit: nothing received, so nothing is recorded; it stays as balance due
+            continue
         amt = num(p.get("amount"), "Payment amount")
         if amt <= 0:
             continue
-        if p.get("mode") not in MODES:
+        if p.get("mode") not in BILL_MODES:
             raise BadInput("Choose a payment mode for each payment")
         pays.append((p["mode"], amt, " ".join(str(p.get("ref") or "").split())[:60]))
     if round(sum(p[1] for p in pays), 2) > total + 0.001:
@@ -387,7 +447,10 @@ def list_bills():
     for r in db().execute("SELECT bill_id, mode, SUM(amount) t FROM payments GROUP BY bill_id, mode"):
         by.setdefault(r["bill_id"], []).append(f"{r['mode']} {indian(r['t'])}")
     for r in rows:
-        r["modes"] = " + ".join(by.get(r["id"], []))
+        parts = list(by.get(r["id"], []))
+        if r["status"] == "active" and r["balance"] > 0.004:
+            parts.append(f"Credit {indian(r['balance'])}")
+        r["modes"] = " + ".join(parts)
     return jsonify(rows)
 
 def _copy_base(number, bill_type, bid):
@@ -738,6 +801,41 @@ def vendor_ledger(vid):
                    opening=opening, rows=rows, closing=running,
                    debit_total=round(sum(r["debit"] for r in rows), 2), credit_total=round(sum(r["credit"] for r in rows), 2))
 
+# ---------------- shop name (for printed pages) + customer ledger ----------------
+@app.get("/api/shop")
+def shop_info():
+    return jsonify(name=SHOP.get("name", ""), address=SHOP.get("address", ""))
+
+@app.get("/api/customers/ledger")
+def customer_ledger():
+    """What a customer owes: every active bill (Dr) against the money received for it (Cr), with a running balance."""
+    name = " ".join(str(request.args.get("name") or "").split())
+    frm = valid_date(request.args.get("from")) if request.args.get("from") else "0000-01-01"
+    to = valid_date(request.args.get("to")) if request.args.get("to") else "9999-12-31"
+    c = db()
+    NM = "b.bill_name = ? COLLATE NOCASE AND b.status = 'active'"
+    opening = round(
+        c.execute(f"SELECT COALESCE(SUM(b.total),0) FROM bills b WHERE {NM} AND b.date < ?", (name, frm)).fetchone()[0]
+        - c.execute(f"SELECT COALESCE(SUM(p.amount),0) FROM payments p JOIN bills b ON b.id=p.bill_id WHERE {NM} AND p.date < ?",
+                    (name, frm)).fetchone()[0], 2)
+    rows = []
+    for r in c.execute(f"SELECT b.id, b.date, b.number, b.total FROM bills b WHERE {NM} AND b.date BETWEEN ? AND ?", (name, frm, to)):
+        rows.append({"date": r["date"], "particulars": "Bill " + r["number"], "type": "Bill", "vch": r["number"],
+                     "debit": r["total"], "credit": 0.0, "_k": 0, "_id": r["id"]})
+    for r in c.execute(f"SELECT p.id, p.date, p.amount, p.mode, p.note, b.number FROM payments p JOIN bills b ON b.id=p.bill_id "
+                       f"WHERE {NM} AND p.date BETWEEN ? AND ?", (name, frm, to)):
+        part = f"Received by {r['mode']}" + (f" - {r['note']}" if r["note"] else "") + f" ({r['number']})"
+        rows.append({"date": r["date"], "particulars": part, "type": "Receipt", "vch": f"R{r['id']}",
+                     "debit": 0.0, "credit": r["amount"], "_k": 1, "_id": r["id"]})
+    rows.sort(key=lambda x: (x["date"], x["_k"], x["_id"]))
+    running = opening
+    for r in rows:
+        running = round(running + r["debit"] - r["credit"], 2)
+        r["balance"] = running
+        del r["_k"], r["_id"]
+    return jsonify(customer=name or "Walk-in", opening=opening, rows=rows, closing=running,
+                   debit_total=round(sum(r["debit"] for r in rows), 2), credit_total=round(sum(r["credit"] for r in rows), 2))
+
 # ---------------- Excel export (month-end / for the CA) ----------------
 @app.get("/api/export.xlsx")
 def export_xlsx():
@@ -794,8 +892,10 @@ def export_xlsx():
     rows = []
     for b in bills:
         act = b["status"] == "active"; rec = paid.get(b["id"], 0)
+        due = round(b["total"] - rec, 2) if act else 0
         rows.append([b["number"], D(b["date"]), b["bill_name"] or "Walk-in", b["subtotal"], b["discount"], b["total"], rec,
-                     round(b["total"] - rec, 2) if act else 0, "Active" if act else "Cancelled", " + ".join(bymode.get(b["id"], [])),
+                     due, "Active" if act else "Cancelled",
+                     " + ".join(bymode.get(b["id"], []) + ([f"Credit {indian(due)}"] if due > 0.004 else [])),
                      "Order" if b["bill_type"] == "custom" else "Standard"])
     ws = wb.create_sheet("Sales")
     fill(ws, ["Invoice no.", "Date", "Customer", "Sub-total", "Discount", "Net total", "Received", "Balance", "Status", "Paid by", "Bill type"],
