@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Rent Ledger</title>
+<meta name="claude:search" content="A rental ledger app for shops with debit and credit entries and running balance. Add, edit and delete tenants and entries, post monthly rent, and export to CSV.">
+<style>
+:root{color-scheme:light;--bg:#eef2f0;--card:#fff;--ink:#17221e;--mute:#5d6b65;--line:#c9d4ce;--brand:#14594a;--on:#fff;--dr:#a32d2d;--cr:#146c3c}
+@media(prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;--bg:#101614;--card:#18211e;--ink:#e4ece8;--mute:#94a59d;--line:#31403a;--brand:#5cbfa6;--on:#08120f;--dr:#ff8d85;--cr:#72d69b}}
+:root[data-theme=dark]{color-scheme:dark;--bg:#101614;--card:#18211e;--ink:#e4ece8;--mute:#94a59d;--line:#31403a;--brand:#5cbfa6;--on:#08120f;--dr:#ff8d85;--cr:#72d69b}
+:root{box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}*{box-sizing:inherit}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px system-ui,sans-serif}
+header{background:var(--brand);color:var(--on);padding:12px 16px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}h1{font-size:20px;margin:0;flex:1}
+main{display:grid;grid-template-columns:240px minmax(0,1fr);gap:12px;padding:12px}@media(max-width:700px){main{grid-template-columns:minmax(0,1fr)}}
+section,aside,dialog{background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:12px}
+button,input,select{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:4px;padding:7px 10px}
+button{cursor:pointer}.go{background:var(--brand);color:var(--on);border-color:var(--brand)}header button{background:var(--card)}
+.t{display:block;width:100%;text-align:left;margin-top:6px}.t.on{border:2px solid var(--brand)}#q{width:100%}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.sp{flex:1}.m{color:var(--mute)}
+.scroll{overflow-x:auto;margin-top:12px}table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+th,td{border:1px solid var(--line);padding:6px 8px;text-align:left;white-space:nowrap}.n{text-align:right}.dr{color:var(--dr)}.cr{color:var(--cr)}tfoot td{font-weight:700}
+dialog{width:min(360px,92vw)}label{display:block;margin-top:8px}label input,label select{display:block;width:100%}#err{color:var(--dr);min-height:1.3em}
+@media print{header,aside,.no{display:none!important}main{display:block}body,section{background:#fff;border:0;color:#000}}
+</style></head><body>
+<header><h1>Rent Ledger</h1><span id="st">Loading…</span><button id="own">Owner details</button><button id="bk">Backup</button><button id="rs">Restore</button><input type="file" id="file" accept=".json" hidden><button id="add">Add tenant</button><button id="csv">Export CSV</button></header>
+<main><aside><input id="q" placeholder="Search shop or name" aria-label="Search"><div id="list"></div></aside><section id="view"></section></main>
+<dialog id="dlg"><h3 id="dt"></h3><div id="fields"></div><p id="err" role="alert"></p><div class="row"><span class="sp"></span><button id="no">Cancel</button><button id="ok" class="go">Save</button></div></dialog>
+<script>
+const $=i=>document.getElementById(i),esc=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';');
+const money=n=>'₹'+n.toLocaleString('en-IN',{maximumFractionDigits:2});
+const bal=n=>money(Math.abs(n))+(n>0?' Dr':n<0?' Cr':'');
+const today=()=>{const d=new Date();return new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10)};
+const fmt=d=>d?String(d).split('-').reverse().join('/'):'';
+const uid=p=>p+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+let data={},cur=null,col=null,dl=null,ready=false,action=null;
+const all=k=>Object.entries(data).filter(([,v])=>v.k===k).map(([id,v])=>({id,...v}));
+const tenants=()=>all('t').sort((a,b)=>a.shop.localeCompare(b.shop,undefined,{numeric:true}));
+function ledger(tid){let run=0;return all('e').filter(e=>e.tid===tid).sort((a,b)=>a.date.localeCompare(b.date)||a.at-b.at).map(e=>{run=Math.round((run+(e.side==='dr'?e.amt:-e.amt))*100)/100;return{...e,run}})}
+function depRows(tid,list=all('d').filter(e=>e.tid===tid),open=data[tid]?.dep||0){let run=open;return[...list].sort((a,b)=>a.date.localeCompare(b.date)||a.at-b.at).map(e=>{run=Math.round((run+(e.side==='add'?e.amt:-e.amt))*100)/100;return{...e,run}})}
+const held=tid=>depRows(tid).at(-1)?.run??data[tid]?.dep??0;
+const short=(tid,list,open)=>depRows(tid,list,open).some(e=>e.run<0)?'Not possible: deductions would be more than the deposit on that date.':undefined;
+function local(){try{localStorage.setItem('rl',JSON.stringify(data))}catch(e){throw new Error('This browser could not save.')}}
+async function put(id,v){if(col){await col.doc(id).set(v);data[id]=v}else{data[id]=v;local()}render()}
+async function del(id){if(col){await col.doc(id).delete();delete data[id]}else{delete data[id];local()}render()}
+const toBy=e=>(e.side==='dr'?'To ':'By ')+e.note.replace(/^(to|by)\s+/i,'');
+function dues(tid){const rows=ledger(tid),end=rows.at(-1)?.run||0;let paid=rows.filter(e=>e.side==='cr').reduce((a,e)=>a+e.amt,0),first;
+ for(const e of rows)if(e.side==='dr'){if(paid+.001>=e.amt)paid-=e.amt;else{first=e;break}}
+ const last=rows.filter(e=>e.side==='cr').at(-1);
+ return{main:end>0?'Tenant owes '+money(end):end<0?'Tenant has paid '+money(-end)+' in advance':'Nothing due',more:(end>0&&first?'Unpaid from: '+first.note+' · ':'')+(last?'Last payment: '+money(last.amt)+' on '+fmt(last.date):'No payment recorded')}}
+function rentForm(){const t=data[cur],tid=cur;
+ open('Set rent for several months',[['from','From (any date in the first month)','date',today().slice(0,4)+'-01-01'],['to','To (any date in the last month)','date',today()],['amt','Rent per month (₹). Months already charged change to this.','number',t.rent]],async o=>{
+  if(!isDate(o.from)||!isDate(o.to)||o.from>o.to||o.to.slice(0,7)>today().slice(0,7))return'Choose a range from 2000 up to this month.';
+  if(!isAmt(o.amt)||!(+o.amt>0))return'Rent must be a number above 0.';
+  let[y,m]=o.from.split('-').map(Number);
+  for(;;){const key=y+'-'+String(m).padStart(2,'0');if(key>o.to.slice(0,7))break;
+   const note='Rent for '+new Date(y,m-1,1).toLocaleString('en-IN',{month:'long',year:'numeric'}),old=all('e').find(e=>e.tid===tid&&e.side==='dr'&&e.note===note);
+   if(old){const{id,...v}=old;await put(id,{...v,amt:+o.amt})}else await put(uid('e'),{k:'e',tid,side:'dr',note,date:key+'-01',ref:'',amt:+o.amt,at:Date.now()});
+   if(++m>12){m=1;y++}}})}
+function render(){
+ const q=$('q').value.toLowerCase(),ts=tenants();
+ if(!data[cur])cur=ts[0]?.id||null;
+ $('list').innerHTML=ts.filter(t=>(t.shop+' '+t.name).toLowerCase().includes(q)).map(t=>{const b=ledger(t.id).at(-1)?.run||0;return`<button class="t ${t.id===cur?'on':''}" data-t="${esc(t.id)}">Shop ${esc(t.shop)} · ${esc(t.name)}<br><span class="${b>0?'dr':'m'}">${bal(b)}</span></button>`}).join('');
+ const t=data[cur];
+ if(!t){$('view').innerHTML=ready?'<p>No tenants yet. Press <b>Add tenant</b> to start.</p>':'<p>Loading…</p>';return}
+ const rows=ledger(cur),sum=s=>rows.filter(e=>e.side===s).reduce((a,e)=>a+e.amt,0);
+ $('view').innerHTML=`<div class="row"><h2 class="sp">Shop ${esc(t.shop)} · ${esc(t.name)}</h2><span class="no row"><button class="go" data-a="pdf">Save PDF</button><button data-a="edit">Edit tenant</button><button data-a="remove">Delete tenant</button></span></div>
+ <div class="m">Mobile ${esc(t.mobile)} · Move-in ${esc(fmt(t.move))} · Rent ${money(t.rent)} · Security deposit ${money(held(cur))}</div>
+ <div style="margin-top:12px;border:2px solid var(--brand);border-radius:6px;padding:10px"><b style="font-size:22px" class="${(rows.at(-1)?.run||0)>0?'dr':'cr'}">${dues(cur).main}</b><div class="m">${esc(dues(cur).more)}</div></div>
+ <div class="row no" style="margin-top:12px"><button class="go" data-a="rent">Charge rent (debit)</button><button class="go" data-a="pay">Receive payment (credit)</button><button data-a="other">Other entry</button><button data-a="months">Set rent for several months</button></div>
+ <div class="scroll"><table><thead><tr><th>Date</th><th>Particulars</th><th>Mode / ref</th><th class="n">Debit (Dr)</th><th class="n">Credit (Cr)</th><th class="n">Balance</th><th class="no">Actions</th></tr></thead><tbody>${rows.map(e=>`<tr><td>${esc(fmt(e.date))}</td><td>${esc(toBy(e))}</td><td>${esc(e.ref)}</td><td class="n dr">${e.side==='dr'?money(e.amt):''}</td><td class="n cr">${e.side==='cr'?money(e.amt):''}</td><td class="n">${bal(e.run)}</td><td class="no"><button data-e="${esc(e.id)}">Edit</button> <button data-x="${esc(e.id)}">Delete</button></td></tr>`).join('')||'<tr><td colspan="7">No entries yet. Charge the first month’s rent.</td></tr>'}</tbody><tfoot>${(()=>{const dr=sum('dr'),cr=sum('cr'),end=rows.at(-1)?.run||0;return(end?`<tr><td></td><td colspan="2">${end>0?'By':'To'} Balance c/d</td><td class="n">${end<0?money(-end):''}</td><td class="n">${end>0?money(end):''}</td><td></td><td class="no"></td></tr>`:'')+`<tr><td colspan="3">Total</td><td class="n">${money(Math.max(dr,cr))}</td><td class="n">${money(Math.max(dr,cr))}</td><td class="n">${bal(end)}</td><td class="no"></td></tr>`})()}</tfoot></table></div>
+ <div class="row" style="margin-top:20px"><h3 class="sp">Security deposit: ${money(held(cur))}</h3><span class="no row"><button data-a="dadd">Add to deposit</button><button data-a="dded">Deduct from deposit</button></span></div>
+ <div class="scroll"><table><thead><tr><th>Date</th><th>Reason</th><th class="n">Added</th><th class="n">Deducted</th><th class="n">Balance</th><th class="no">Actions</th></tr></thead><tbody><tr><td>${esc(fmt(t.move))}</td><td>Opening deposit</td><td class="n">${money(t.dep)}</td><td></td><td class="n">${money(t.dep)}</td><td class="no">Change in Edit tenant</td></tr>${depRows(cur).map(e=>`<tr><td>${esc(fmt(e.date))}</td><td>${esc(e.note)}</td><td class="n cr">${e.side==='add'?money(e.amt):''}</td><td class="n dr">${e.side==='ded'?money(e.amt):''}</td><td class="n">${money(e.run)}</td><td class="no"><button data-g="${esc(e.id)}">Edit</button> <button data-y="${esc(e.id)}">Delete</button></td></tr>`).join('')}</tbody></table></div>
+ <div class="row" style="margin-top:20px"><h3 class="sp">Additional details</h3><button class="no" data-a="info">Add detail</button></div>
+ <div class="scroll"><table><thead><tr><th>Detail name</th><th>Details</th><th class="no">Actions</th></tr></thead><tbody>${all('x').filter(x=>x.tid===cur).map(x=>`<tr><td>${esc(x.label)}</td><td style="white-space:normal">${esc(x.val)}</td><td class="no"><button data-i="${esc(x.id)}">Edit</button> <button data-z="${esc(x.id)}">Delete</button></td></tr>`).join('')||'<tr><td colspan="3">No additional details yet.</td></tr>'}</tbody></table></div>`;
+}
+const num=v=>{const[a,...b]=v.replace(/[^\d.]/g,'').split('.');return a.slice(0,8)+(b.length?'.'+b.join('').slice(0,2):'')};
+const CLEAN={shop:v=>v.toUpperCase().replace(/[^A-Z0-9\/-]/g,'').slice(0,10),name:v=>v.replace(/[^\p{L}\p{M} .'-]/gu,'').slice(0,50),
+ mobile:v=>{let d=v.replace(/\D/g,'');if(d.length===12&&d.startsWith('91'))d=d.slice(2);if(d.length===11&&d[0]==='0')d=d.slice(1);return d.slice(0,10)},rent:num,dep:num,amt:num};
+const isAmt=v=>/^\d{1,8}(\.\d{1,2})?$/.test(v),isDate=v=>/^\d{4}-\d\d-\d\d$/.test(v)&&v>='2000-01-01';
+function checkTenant(o,others){
+ if(!/^[A-Z]{0,3}[-\/]?\d{1,4}[-\/]?[A-Z]?$/i.test(o.shop))return'Shop number must look like 12, A-12 or 12B.';
+ if(!/^\p{L}[\p{L}\p{M} .'-]{1,49}$/u.test(o.name))return'Enter a name of at least 2 letters, without numbers.';
+ if(!/^[1-9]\d{9}$/.test(o.mobile))return'Enter a 10-digit mobile number that does not start with 0.';
+ const max=(+today().slice(0,4)+1)+today().slice(4);
+ if(!isDate(o.move)||o.move>max)return'Move-in date must be from 2000 up to one year ahead.';
+ if(!isAmt(o.rent)||!(+o.rent>0))return'Monthly rent must be a number above 0.';
+ if(!isAmt(o.dep))return'Enter the security deposit as a number (0 if none).';
+ if(others.some(x=>x.shop.toUpperCase()===o.shop.toUpperCase()))return'That shop number already has a tenant.';
+}
+function checkEntry(o,others){
+ if(!isDate(o.date)||o.date>today())return'Date must be between 2000 and today.';
+ if(o.note.length<2)return'Enter the particulars.';
+ if(o.side!=='dr'&&o.side!=='cr')return'Choose debit or credit.';
+ if(!isAmt(o.amt)||!(+o.amt>0))return'Amount must be a number above 0.';
+ if(o.note.startsWith('Rent for ')&&others.some(x=>x.note===o.note))return o.note+' is already charged.';
+}
+function depForm(id,side){const e=data[id]||{side},tid=cur;
+ open(id?'Edit deposit entry':e.side==='add'?'Add to deposit':'Deduct from deposit',[['date','Date','date',e.date||today()],['note','Reason','text',e.note],['amt','Amount (₹)','number',e.amt]],async o=>{
+  const v={...o,side:e.side},err=checkDep(v);if(err)return err;
+  const key=id||uid('d'),row={...v,amt:+o.amt,k:'d',tid,at:e.at||Date.now()};
+  const bad=short(tid,[...all('d').filter(x=>x.tid===tid&&x.id!==key),row]);if(bad)return bad;
+  await put(key,row)})}
+function infoForm(id){const x=data[id]||{},tid=cur;
+ open(id?'Edit detail':'Add detail',[['label','Detail name','text',x.label],['val','Details','text',x.val]],async o=>{
+  if(!o.label||!o.val)return'Enter both the detail name and the details.';
+  if(all('x').some(y=>y.id!==id&&y.tid===tid&&y.label.toLowerCase()===o.label.toLowerCase()))return'That detail name already exists for this tenant.';
+  await put(id||uid('x'),{...o,k:'x',tid})})}
+function checkDep(o){
+ if(!isDate(o.date)||o.date>today())return'Date must be between 2000 and today.';
+ if(o.note.length<2)return'Enter the reason.';
+ if(!isAmt(o.amt)||!(+o.amt>0))return'Amount must be a number above 0.';
+}
+function open(title,fields,save,label='Save'){
+ $('dt').textContent=title;$('err').textContent='';$('ok').textContent=label;
+ $('fields').innerHTML=fields.map(([n,l,type,v])=>`<label>${l}${type==='side'?`<select id="f_${n}"><option value="dr">Debit (tenant owes)</option><option value="cr" ${v==='cr'?'selected':''}>Credit (tenant paid)</option></select>`:`<input id="f_${n}" type="${type==='number'?'text':type}" value="${esc(v)}" ${n==='mobile'?'':'maxlength="80"'} ${type==='number'?'inputmode="decimal"':n==='mobile'?'inputmode="numeric"':''}>`}</label>`).join('');
+ action=async()=>{const o={};for(const[n]of fields)o[n]=$('f_'+n).value.trim();return save(o)};$('dlg').showModal();
+}
+function tenantForm(id){const t=data[id]||{};
+ open(id?'Edit tenant':'Add tenant',[['shop','Shop number','text',t.shop],['name','Tenant name','text',t.name],['mobile','Mobile number (10 digits)','tel',t.mobile],['move','Move-in date','date',t.move||today()],['rent','Monthly rent (₹)','number',t.rent],['dep','Opening security deposit (₹)','number',t.dep??0]],async o=>{
+  const err=checkTenant(o,tenants().filter(x=>x.id!==id));if(err)return err;
+  if(id){const bad=short(id,undefined,+o.dep);if(bad)return bad}
+  const key=id||uid('t');await put(key,{...o,k:'t',rent:+o.rent,dep:+o.dep});cur=key;render()})}
+function entryForm(id,preset){const e=data[id]||preset,tid=cur;
+ open(id?'Edit entry':'New entry',[['date','Date','date',e.date||today()],['note','Particulars','text',e.note],['side','Type','side',e.side],['amt','Amount (₹)','number',e.amt],['ref','Mode / reference (cash, UPI, cheque no.)','text',e.ref]],async o=>{
+  const err=checkEntry(o,all('e').filter(x=>x.id!==id&&x.tid===tid));if(err)return err;
+  await put(id||uid('e'),{...o,amt:+o.amt,k:'e',tid,at:e.at||Date.now()})})}
+const confirmDel=(msg,run)=>open(msg,[],run,'Delete');
+document.addEventListener('click',ev=>{const b=ev.target.closest('button');if(!b)return;const d=b.dataset,t=data[cur];
+ if(b.id==='no')return $('dlg').close();
+ if(b.id==='ok')return submit();
+ if(!ready)return;
+ if(b.id==='add')tenantForm();
+ if(b.id==='own')ownerForm();
+ if(b.id==='bk')saveFile(`rent-backup-${today()}.json`,JSON.stringify(data));
+ if(b.id==='rs')$('file').click();
+ if(d.a==='pdf')savePdf();
+ if(b.id==='csv')exportCsv();
+ if(d.t){cur=d.t;render()}
+ if(d.a==='edit')tenantForm(cur);
+ if(d.a==='remove'){const id=cur;confirmDel(`Delete ${t.name} and all their entries? This cannot be undone.`,async()=>{for(const e of [...all('e'),...all('d'),...all('x')].filter(x=>x.tid===id))await del(e.id);await del(id)})}
+ if(d.a==='rent')entryForm(null,{side:'dr',amt:t.rent,note:'Rent for '+new Date().toLocaleString('en-IN',{month:'long',year:'numeric'})});
+ if(d.a==='pay')entryForm(null,{side:'cr',note:'Cash received'});
+ if(d.a==='months')rentForm();
+ if(d.a==='other')entryForm(null,{side:'dr'});
+ if(d.e)entryForm(d.e);
+ if(d.a==='dadd')depForm(null,'add');
+ if(d.a==='dded')depForm(null,'ded');
+ if(d.g)depForm(d.g);
+ if(d.a==='info')infoForm();
+ if(d.i)infoForm(d.i);
+ if(d.z)confirmDel(`Delete the detail “${data[d.z].label}”?`,()=>del(d.z));
+ if(d.y){const e=data[d.y];confirmDel(`Delete deposit entry “${e.note}” of ${money(e.amt)}?`,async()=>short(e.tid,all('d').filter(x=>x.tid===e.tid&&x.id!==d.y))||del(d.y))}
+ if(d.x){const e=data[d.x];confirmDel(`Delete “${e.note}” of ${money(e.amt)}?`,()=>del(d.x))}
+});
+async function submit(){if($('ok').disabled)return;$('ok').disabled=true;
+ try{const err=await action();if(err)$('err').textContent=err;else $('dlg').close()}catch(e){$('err').textContent='Not saved. '+(e.message||'Try again.')}
+ $('ok').disabled=false}
+$('dlg').addEventListener('keydown',e=>{if(e.key==='Enter'&&e.target.tagName==='INPUT'){e.preventDefault();submit()}});
+$('q').oninput=render;
+function sanitize(e){const el=e.target,f=CLEAN[(el.id||'').slice(2)];if(!f||e.isComposing)return;const v=f(el.value),bad=v!==el.value&&v.toUpperCase()!==el.value.toUpperCase();if(v!==el.value)el.value=v;$('err').textContent=bad?'Some characters are not allowed here and were removed. Please check the value.':''}
+$('dlg').addEventListener('input',sanitize);$('dlg').addEventListener('compositionend',sanitize);
+async function saveFile(filename,data){
+ try{if(dl)await dl.save({filename,data});else if(window.claude)throw 0;else{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data]));a.download=filename;document.body.append(a);a.click();a.remove()}}catch(e){$('st').textContent='File not saved'}
+}
+function ownerForm(){const o=data.owner||{};open('Owner details',[['name','Owner name','text',o.name],['mobile','Owner mobile (10 digits)','tel',o.mobile]],async v=>{
+ if(v.name.length<2)return'Enter the owner name.';if(!/^[1-9]\d{9}$/.test(v.mobile))return'Enter a 10-digit mobile number.';await put('owner',{...v,k:'o'})})}
+function statement(t,own){
+ const pages=[];let c,g,y;const X=[60,215,540,740,875,1010,1180];
+ const text=(v,x,yy,size=22,bold,right)=>{g.font=(bold?'bold ':'')+size+'px sans-serif';g.textAlign=right?'right':'left';g.fillText(v,x,yy)};
+ const rule=()=>g.fillRect(60,y,1120,2);
+ const page=()=>{c=document.createElement('canvas');c.width=1240;c.height=1754;pages.push(c);g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,1240,1754);g.fillStyle='#000';
+  text(own.name,60,90,36,true);text('Mobile: '+own.mobile,60,128);text('Rent ledger',1180,90,32,true,true);text('Date: '+fmt(today()),1180,128,22,false,true);y=150;rule();
+  text('Shop '+t.shop+' · '+t.name,60,190,26,true);text('Tenant mobile: '+t.mobile+'    Monthly rent: '+money(t.rent),60,226);y=250};
+ const wrap=(v,w)=>{g.font='22px sans-serif';const out=[''];for(const ch of String(v||'')){if(g.measureText(out.at(-1)+ch).width>w)out.push('');out[out.length-1]+=ch}return out};
+ const row=(cells,bold)=>{const lines=cells.map((v,i)=>i<3?wrap(v,X[i+1]-X[i]-12):[v]),h=Math.max(...lines.map(l=>l.length))*28+10;
+  if(y+h>1680){page();if(!bold)row(head,true)}
+  lines.forEach((l,i)=>l.forEach((v,j)=>text(v,i<3?X[i]:X[i+1],y+28+j*28,i<3?22:20,bold,i>2)));y+=h;rule()};
+ let head=['Date','Particulars','Mode / ref','Debit (Dr)','Credit (Cr)','Balance'];page();row(head,true);
+ const rows=ledger(t.id),sum=s=>rows.filter(e=>e.side===s).reduce((a,e)=>a+e.amt,0),end=rows.at(-1)?.run||0;
+ for(const e of rows)row([fmt(e.date),toBy(e),e.ref,e.side==='dr'?money(e.amt):'',e.side==='cr'?money(e.amt):'',bal(e.run)]);
+ if(end)row(['',(end>0?'By':'To')+' Balance c/d','',end<0?money(-end):'',end>0?money(end):'','']);
+ const side=money(Math.max(sum('dr'),sum('cr')));row(['','Total','',side,side,''],true);
+ y+=40;text(dues(t.id).main,215,y,30,true);y+=32;text(dues(t.id).more,215,y,20);y+=34;text(end>0?'Closing balance: '+bal(end)+' (receivable from tenant)':end<0?'Closing balance: '+bal(end)+' (advance from tenant)':'Account settled',215,y,22,true);
+ y+=30;head=['Date','Security deposit','','Added','Deducted','Balance'];row(head,true);
+ row([fmt(t.move),'Opening deposit','',money(t.dep),'',money(t.dep)]);
+ for(const e of depRows(t.id))row([fmt(e.date),e.note,'',e.side==='add'?money(e.amt):'',e.side==='ded'?money(e.amt):'',money(e.run)]);
+ pages.forEach((p,i)=>{g=p.getContext('2d');text('Page '+(i+1)+' of '+pages.length,1180,1720,18,false,true);text('Dr = amount due, Cr = advance',60,1720,18)});
+ return pages;
+}
+function pdf(jpegs){
+ const enc=s=>new TextEncoder().encode(s),parts=[],at=[];let len=0;const add=v=>{const b=typeof v==='string'?enc(v):v;parts.push(b);len+=b.length};
+ const obj=(n,...body)=>{at[n]=len;add(n+' 0 obj\n');body.forEach(add);add('\nendobj\n')};
+ add('%PDF-1.4\n');obj(1,'<</Type/Catalog/Pages 2 0 R>>');obj(2,'<</Type/Pages/Count '+jpegs.length+'/Kids['+jpegs.map((_,i)=>3+i*3+' 0 R').join(' ')+']>>');
+ jpegs.forEach((j,i)=>{const n=3+i*3,draw='q 595 0 0 842 0 0 cm /I Do Q';
+  obj(n,`<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Resources<</XObject<</I ${n+2} 0 R>>>>/Contents ${n+1} 0 R>>`);
+  obj(n+1,`<</Length ${draw.length}>>stream\n${draw}\nendstream`);
+  obj(n+2,`<</Type/XObject/Subtype/Image/Width 1240/Height 1754/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/DCTDecode/Length ${j.length}>>stream\n`,j,'\nendstream')});
+ const x=len,size=3+jpegs.length*3;add('xref\n0 '+size+'\n0000000000 65535 f \n'+at.slice(1).map(o=>String(o).padStart(10,'0')+' 00000 n \n').join('')+`trailer\n<</Size ${size}/Root 1 0 R>>\nstartxref\n${x}\n%%EOF`);
+ return new Blob(parts,{type:'application/pdf'});
+}
+async function savePdf(){const t={...data[cur],id:cur};if(!data.owner)return ownerForm();
+ const jpegs=statement(t,data.owner).map(c=>Uint8Array.from(atob(c.toDataURL('image/jpeg',.92).split(',')[1]),x=>x.charCodeAt(0)));
+ await saveFile(`Ledger_Shop-${t.shop.replace(/\W/g,'-')}_${today()}.pdf`,pdf(jpegs))}
+$('file').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;let b;try{b=Object.entries(JSON.parse(await f.text())).filter(([,v])=>['t','e','d','x','o'].includes(v.k))}catch(x){b=[]}
+ if(!b.length)return $('st').textContent='Not a valid backup file';
+ open(`Restore ${b.length} records? Records with the same ID will be replaced.`,[],async()=>{for(const[id,v]of b){for(const n of['amt','rent','dep'])if(n in v)v[n]=+v[n]||0;await put(id,v)}},'Restore')};
+async function exportCsv(){
+ const cell=v=>{let s=String(v??'');if(/^[=+\-@]/.test(s)&&isNaN(s))s="'"+s;return'"'+s.replace(/"/g,'""')+'"'};
+ const rows=[['Shop','Tenant','Mobile','Date','Particulars','Mode/ref','Debit','Credit','Balance','Deposit added','Deposit deducted','Deposit balance','Detail name','Details']];
+ for(const t of tenants())for(const e of ledger(t.id))rows.push([t.shop,t.name,t.mobile,e.date,e.note,e.ref,e.side==='dr'?e.amt:'',e.side==='cr'?e.amt:'',e.run]);
+ for(const t of tenants())for(const e of [{date:t.move,note:'Opening deposit',side:'add',amt:t.dep,run:t.dep},...depRows(t.id)])rows.push([t.shop,t.name,t.mobile,e.date,e.note,'','','','',e.side==='add'?e.amt:'',e.side==='ded'?e.amt:'',e.run]);
+ for(const t of tenants())for(const x of all('x').filter(x=>x.tid===t.id))rows.push([t.shop,t.name,t.mobile,'','','','','','','','','',x.label,x.val]);
+ const text='\ufeff'+rows.map(r=>r.map(cell).join(',')).join('\r\n');
+ await saveFile('rent-ledger.csv',text)
+}
+function useLocal(){try{data=JSON.parse(localStorage.getItem('rl'))||{}}catch(e){}ready=true;$('st').textContent='Saved in this browser only';render()}
+async function start(){
+ render();
+ if(!window.claude)return useLocal();
+ dl=await claude.use('downloads');
+ const db=await claude.use('db'),user=await claude.use('user');
+ if(!db||!user)return useLocal();
+ col=db.collection('data/users/'+await user.id());
+ col.onSnapshot(s=>{data={};s.docs.forEach(d=>data[d.id]=d.data());ready=true;$('st').textContent='Saved to your account';render()},()=>{ready=false;$('st').textContent='Could not load. Reopen the page.'});
+}
+start();
+</script></body></html>
