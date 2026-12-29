@@ -18,26 +18,34 @@
 
   /* header block */
   .head { text-align: center; padding: 1.5mm 2mm 1mm; position: relative; height: 29mm; border-bottom: var(--lw) solid var(--lc); }
-  .head .estd { position: absolute; left: 2mm; top: 2mm; font-weight: 700; font-size: 8pt; }
-  .head .tel { position: absolute; right: 2mm; top: 2mm; font-weight: 600; font-size: 8pt; text-align: right; line-height: 1.35; }
+  .head .estd { position: absolute; left: 2mm; top: 2mm; width: 31mm; text-align: left; font-weight: 700; font-size: 8pt; }
+  .head .tel { position: absolute; right: 2mm; top: 2mm; width: 31mm; font-weight: 600; font-size: 8pt; text-align: right; line-height: 1.35; }
   .head .copy { font-size: 7.5pt; font-weight: 700; }
-  .head .name { font-size: 14pt; font-weight: 700; letter-spacing: .2pt; margin-top: .5mm; }
+  .head .name { font-size: 14pt; font-weight: 700; letter-spacing: .2pt; margin: .5mm auto 0; width: 71mm; }   /* clear of ESTD / phone */
   .head .addr { font-size: 7.5pt; margin-top: 1mm; }
+  /* text that must never leave its box: one line, and the script below shrinks the type until it fits */
+  .fit { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .fit[data-fit="two"] { max-height: 6mm; line-height: 1.05; overflow-wrap: anywhere; }
   .head .bos { font-weight: 700; font-size: 10pt; margin-top: 1mm; }
   .head .comp { font-style: italic; font-size: 8.5pt; margin-top: .6mm; }
 
   /* invoice + party blocks: both split exactly where the Qty column starts, so every vertical line lines up */
   .row { display: flex; border-bottom: var(--lw) solid var(--lc); }
-  .row > div { padding: 1.5mm 2mm; }
-  .row > div:first-child { flex: none; width: 67.2mm; }
+  .row > div { padding: 1.5mm 2mm; min-width: 0; overflow: hidden; }   /* a long name can never push the box wider */
+  .row > div:first-child { flex: none; width: 62.2mm; }
   .row > div:last-child { flex: 1; border-left: var(--lw) solid var(--lc); }
   .inv { height: 15mm; font-size: 9pt; line-height: 1.45; }
   .inv .g { font-weight: 700; }
+  .inv .cancel { font-size: 14pt; color: #b3261e; font-weight: 600; line-height: 1.1; }
+  .inv .note { color: #000; font-weight: 600; font-size: 9pt; line-height: 1.25; white-space: pre-line; overflow: hidden; overflow-wrap: anywhere; height: 12mm; }
+  .inv .note.small { height: 6.2mm; }
   .party { height: 21mm; font-size: 8.5pt; }
   .party .t { margin-bottom: 1mm; }
   .party .f { display: flex; gap: 1.5mm; margin-top: .6mm; line-height: 1.25; }
   .party .f b { font-weight: 400; width: 12mm; flex: none; }
-  .party .f span { color: #000; font-weight: 600; flex: 1; overflow: hidden; max-height: 10mm; }
+  .party .f span { color: #000; font-weight: 600; flex: 1; min-width: 0; overflow: hidden; }
+  .party .f span.nm { white-space: nowrap; }
+  .party .f span.ad { max-height: 8.4mm; line-height: 1.2; overflow-wrap: anywhere; }
 
   /* item table: every cell has the same border; outer edges are supplied by .box */
   table { border-collapse: collapse; width: 100%; table-layout: fixed; }
@@ -46,18 +54,19 @@
   thead th:first-child, tbody td:first-child { border-left: 0; }
   thead th:last-child, tbody td:last-child, tfoot td:last-child { border-right: 0; }
   tfoot tr:last-child td { border-bottom: 0; }
-  tbody td { color: #000; font-weight: 600; font-size: 9pt; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  tbody td { color: #000; font-weight: 600; font-size: 9pt; white-space: nowrap; overflow: hidden; }
   tfoot td { color: #000; font-weight: 700; font-size: 11pt; }
   tfoot tr:nth-child(3) td { font-size: 13pt; }      /* Net Amount: the biggest figure on the bill */
   tfoot td.lab { color: #0b6b6b; font-weight: 400; }
+  tfoot td.lab.blk { color: #000; }                  /* the discount line is printed in black */
   tfoot td.eoe { border-left: 0; color: #0b6b6b; font-weight: 400; vertical-align: top; padding-top: 1.6mm; }
-  tfoot td.words { border-left: 0; border-right: 0; font-size: 8pt; font-style: italic; white-space: normal; overflow: hidden; }
+  tfoot td.words { border-left: 0; border-right: 0; font-size: 8pt; font-style: italic; overflow: hidden; }
   td.r, th.r { text-align: right; } td.c, th.c { text-align: center; }
 
   /* footer takes whatever height is left, so there is never a gap */
   .foot { flex: 1; min-height: 26mm; display: flex; border-top: var(--lw) solid var(--lc); }
   .foot > div { padding: 1.5mm 2mm; font-size: 7.5pt; line-height: 1.35; }
-  .foot .l { flex: none; width: 67.2mm; }
+  .foot .l { flex: none; width: 62.2mm; }
   .foot .rt { flex: 1; border-left: var(--lw) solid var(--lc); display: flex; flex-direction: column; justify-content: space-between; text-align: center; }
 
   @media print {
@@ -78,63 +87,96 @@
 {% set last = loop.last %}
 <div class="sheet"><div class="box">
   <div class="head">
-    <div class="estd">ESTD : {{ shop.estd }}</div>
-    <div class="tel">Phone : {{ shop.phone }}<br>Mob : {{ shop.mobile }}</div>
+    <div class="estd"><span class="fit" data-fit>ESTD : {{ shop.estd }}</span></div>
+    <div class="tel"><span class="fit" data-fit>Phone : {{ shop.phone }}</span><span class="fit" data-fit>Mob : {{ shop.mobile }}</span></div>
     <div class="copy">{{ copy }}</div>
-    <div class="name">{{ shop.name }}</div>
-    <div class="addr">{{ shop.address }}</div>
+    <div class="name"><span class="fit" data-fit>{{ shop.name }}</span></div>
+    <div class="addr"><span class="fit" data-fit>{{ shop.address }}</span></div>
     <div class="bos">BILL OF SUPPLY</div>
     <div class="comp">Composition Taxable person, not eligible to collect tax on suppliers</div>
   </div>
 
   <div class="row inv">
     <div>
-      <div class="g">GSTIN {{ shop.gstin }}</div>
-      <div>Invoice No. <span class="v">{{ b.number }}</span>{% if pages|length > 1 %} <span style="font-size:7pt">(Page {{ loop.index }}/{{ pages|length }})</span>{% endif %}</div>
-      <div>Date : <span class="v">{{ date }}</span></div>
+      <div class="g fit" data-fit>GSTIN {{ shop.gstin }}</div>
+      <div class="fit" data-fit>Invoice No. <span class="v">{{ b.number }}</span>{% if pages|length > 1 %} <span style="font-size:7pt">(Page {{ loop.index }}/{{ pages|length }})</span>{% endif %}</div>
+      <div class="fit" data-fit>Date : <span class="v">{{ date }}</span></div>
     </div>
-    <div>{% if b.status == 'void' %}<span class="v" style="font-size:14pt;color:#b3261e">CANCELLED</span>{% endif %}</div>
+    <div>{% if b.status == 'void' %}<div class="cancel">CANCELLED</div>{% endif %}{% if b.head_note %}<div class="note{% if b.status == 'void' %} small{% endif %}" data-fit="h">{{ b.head_note }}</div>{% endif %}</div>
   </div>
 
   <div class="row party">
     <div>
       <div class="t">Details of the Receiver (Billed to)</div>
-      <div class="f"><b>Name</b>:<span>{{ b.bill_name }}</span></div>
-      <div class="f"><b>Address</b>:<span>{{ b.bill_address }}</span></div>
+      <div class="f"><b>Name</b>:<span class="nm" data-fit>{{ b.bill_name }}</span></div>
+      <div class="f"><b>Address</b>:<span class="ad" data-fit="h">{{ b.bill_address }}</span></div>
     </div>
     <div>
       <div class="t">Details of the Consignee (Shipped to)</div>
-      <div class="f"><b>Name</b>:<span>{{ b.ship_name }}</span></div>
-      <div class="f"><b>Address</b>:<span>{{ b.ship_address }}</span></div>
+      <div class="f"><b>Name</b>:<span class="nm" data-fit>{{ b.ship_name }}</span></div>
+      <div class="f"><b>Address</b>:<span class="ad" data-fit="h">{{ b.ship_address }}</span></div>
     </div>
   </div>
 
   <table>
-    <colgroup><col style="width:10mm"><col><col style="width:13mm"><col style="width:16mm"><col style="width:19mm"><col style="width:22mm"></colgroup>
-    <thead><tr><th class="c">Sl.No.</th><th>Description of Goods/Service</th><th class="c">Qty</th><th class="c">Rate</th><th class="c">TOTAL</th><th class="c">Taxable Value</th></tr></thead>
+    <colgroup><col style="width:10mm"><col><col style="width:12mm"><col style="width:18mm"><col style="width:21mm"><col style="width:24mm"></colgroup>
+    <thead><tr><th class="c"><span class="fit" data-fit>Sl.No.</span></th><th><span class="fit" data-fit>Description of Goods/Service</span></th><th class="c">Qty</th><th class="c">Rate</th><th class="c">TOTAL</th><th class="c"><span class="fit" data-fit>Taxable Value</span></th></tr></thead>
     <tbody>
       {% for it in page %}
-      <tr><td class="c">{{ it.sl }}</td><td>{{ it.description }}</td><td class="r">{{ it.qty|qty }}</td><td class="r">{{ it.rate|inr }}</td><td class="r">{{ it.amount|inr }}</td><td class="r">{{ it.amount|inr }}</td></tr>
+      <tr><td class="c"><span class="fit" data-fit>{{ it.sl }}</span></td><td><span class="fit" data-fit="two">{{ it.description }}</span></td><td class="r"><span class="fit" data-fit>{{ it.qty|qty }}</span></td><td class="r"><span class="fit" data-fit>{{ it.rate|inr }}</span></td><td class="r"><span class="fit" data-fit>{{ it.amount|inr }}</span></td><td class="r"><span class="fit" data-fit>{{ it.amount|inr }}</span></td></tr>
       {% endfor %}
       {% for _ in range(rows - page|length) %}<tr><td></td><td></td><td></td><td></td><td></td><td></td></tr>{% endfor %}
     </tbody>
     <tfoot>
-      <tr><td colspan="2" rowspan="3" class="eoe">E&amp;OE</td><td colspan="3" class="r lab">Sub-total</td><td class="r">{% if last %}{{ b.subtotal|inr }}{% endif %}</td></tr>
-      <tr><td colspan="3" class="r lab">Less: Discount{% if last and b.discount_pct %} ({{ '%g' % b.discount_pct }}%){% endif %}</td><td class="r">{% if last %}{% if b.discount > 0 %}-{{ b.discount|inr }}{% else %}0.00{% endif %}{% endif %}</td></tr>
-      <tr><td colspan="3" class="r">Net Amount</td><td class="r">{% if last %}{{ b.total|inr }}{% endif %}</td></tr>
-      <tr><td colspan="6" class="words">{% if last %}{{ words }}{% else %}Continued on next page…{% endif %}</td></tr>
+      <tr><td colspan="2" rowspan="3" class="eoe">E&amp;OE</td><td colspan="3" class="r lab">Sub-total</td><td class="r"><span class="fit" data-fit>{% if last %}{{ b.subtotal|inr }}{% endif %}</span></td></tr>
+      <tr><td colspan="3" class="r lab blk"><span class="fit" data-fit>Less: Discount{% if last and b.discount_pct %} ({{ '%g' % b.discount_pct }}%){% endif %}</span></td><td class="r"><span class="fit" data-fit>{% if last %}{% if b.discount > 0 %}-{{ b.discount|inr }}{% else %}0.00{% endif %}{% endif %}</span></td></tr>
+      <tr><td colspan="3" class="r">Net Amount</td><td class="r"><span class="fit" data-fit>{% if last %}{{ b.total|inr }}{% endif %}</span></td></tr>
+      <tr><td colspan="6" class="words"><span class="fit" data-fit="two">{% if last %}{{ words }}{% else %}Continued on next page…{% endif %}</span></td></tr>
     </tfoot>
   </table>
 
   <div class="foot">
-    <div class="l">
+    <div class="l" data-fit="h" style="overflow:hidden">
       Declaration : We declare that this invoice shows the actual price of the goods described and that all particulars are true &amp; correct<br>
       <b>Terms and conditions :</b><br>Subject to Bangalore Jurisdiction<br>goods once sold will not be taken back
     </div>
-    <div class="rt"><div>For <b>{{ shop.name }}</b></div><div>Authorised Signatory</div></div>
+    <div class="rt"><div class="fit" data-fit>For <b>{{ shop.name }}</b></div><div>Authorised Signatory</div></div>
   </div>
 </div></div>
 {% endfor %}
 
-
+<script>
+/* Makes sure every piece of text stays inside its own box: the type is made a little smaller until it fits.
+   data-fit        one line, shrink until the width fits
+   data-fit="two"  one line if possible, otherwise wrap onto two lines and shrink until that fits
+   data-fit="h"    wrapped text that must fit inside a fixed height */
+(function () {
+  function over(el) {
+    if (el.scrollHeight > el.clientHeight + 0.5) return true;
+    if (getComputedStyle(el).whiteSpace.indexOf('nowrap') === 0) {      // one-line text: measure the text itself, to a fraction of a pixel
+      var r = document.createRange(); r.selectNodeContents(el);
+      return r.getBoundingClientRect().width > el.getBoundingClientRect().width - 0.5;
+    }
+    return el.scrollWidth > el.clientWidth + 0.5;
+  }
+  function shrink(el, floor) {
+    var size = parseFloat(getComputedStyle(el).fontSize), min = size * floor;
+    while (over(el) && size > min) { size -= 0.25; el.style.fontSize = size + 'px'; }
+  }
+  function fitAll() {
+    document.querySelectorAll('[data-fit]').forEach(function (el) {
+      el.style.fontSize = ''; el.style.whiteSpace = '';
+      var mode = el.getAttribute('data-fit');
+      if (mode === 'two') {
+        shrink(el, 0.85);
+        if (over(el)) { el.style.fontSize = ''; el.style.whiteSpace = 'normal'; shrink(el, 0.65); }
+      } else if (mode === 'h') { shrink(el, 0.55); }
+      else { shrink(el, 0.5); }
+    });
+  }
+  fitAll();
+  window.addEventListener('load', fitAll);
+  window.addEventListener('beforeprint', fitAll);
+})();
+</script>
 </body></html>
