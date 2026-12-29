@@ -52,6 +52,11 @@
   .sub { display:flex; gap:6px; margin-bottom:12px; } .sub button.on { background:var(--ink); color:#fff; border-color:var(--ink); }
   .neg { color:var(--bad); } .pos { color:var(--ok); } .empty { color:var(--muted); padding:20px; text-align:center; }
   #toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:var(--ink); color:#fff; padding:10px 18px; border-radius:6px; display:none; }
+  .bk-card { border:1px solid var(--line); border-radius:8px; padding:12px 14px; margin:12px 0; }
+  .bk-card h4 { margin:0 0 6px; } .bk-card p { margin:6px 0; font-size:13px; color:var(--muted); }
+  .cpill { border:0; border-radius:12px; padding:4px 11px; font-size:12px; cursor:pointer; background:#cfd8e1; color:#14283b; }
+  .cpill.ok { background:#d6efe0; color:#14573a; } .cpill.pending, .cpill.offline { background:#fde9c8; color:#7a4b00; } .cpill.error, .cpill.off { background:#f8d7d3; color:#8a1c14; }
+  #bkdlg table { font-size:13px; } #bkdlg .warnline { color:var(--bad); font-size:13px; margin:6px 0; }
   dialog { border:1px solid var(--line); border-radius:8px; padding:18px; width:340px; } dialog::backdrop { background:rgba(20,40,59,.4); }
   .items-form { display:grid; grid-template-columns:repeat(7,1fr); gap:10px; align-items:end; }
   .items-form.pay { grid-template-columns:repeat(4,1fr); }
@@ -93,7 +98,7 @@
 <header>
   <h1>Clarion Billing</h1>
   <nav id="tabs"><button data-t="new" class="on">New bill</button><button data-t="bills">Bills</button><button data-t="purch">Purchases</button><button data-t="acc">Accounts</button></nav>
-  <div style="margin-left:auto;display:flex;gap:18px;align-items:center"><label style="color:#b9c7d6;font-size:13px">Financial year <select id="fysel" style="width:auto;padding:4px 8px"></select></label><a class="bk" href="/api/backup">Download backup</a></div>
+  <div style="margin-left:auto;display:flex;gap:18px;align-items:center"><label style="color:#b9c7d6;font-size:13px">Financial year <select id="fysel" style="width:auto;padding:4px 8px"></select></label><button type="button" id="cloudpill" class="cpill" title="Cloud backup status">&#9729; ...</button><button type="button" id="bkbtn" class="bk" style="margin-left:0;background:transparent;border:1px solid #6b829a;color:#e6edf4;border-radius:5px;padding:4px 10px">Backup &amp; restore</button></div>
 </header>
 <main>
 
@@ -113,7 +118,11 @@
         <label>Name <input id="sn" maxlength="35"></label>
         <label>Address <textarea id="sa" rows="2" maxlength="120"></textarea></label></div>
     </div>
-    <label style="width:180px">Date <input type="date" id="dt"></label>
+    <div style="display:flex;gap:16px;flex-wrap:wrap;align-items:flex-start">
+      <label style="width:180px">Date <input type="date" id="dt"></label>
+      <label style="flex:1;min-width:260px;max-width:420px">Note for the bill <small style="font-weight:400;color:var(--muted)">(optional, prints in the top-right box: e.g. vehicle no., salesman, order ref.)</small>
+        <textarea id="hn" rows="2" maxlength="120" placeholder="Leave blank to keep that box empty"></textarea></label>
+    </div>
   </div>
 
   <div class="card">
@@ -181,6 +190,34 @@
 <datalist id="itemlist"></datalist><datalist id="custlist"></datalist>
 <datalist id="cats"><option>Stock purchase</option><option>Rent</option><option>Salary</option><option>Electricity</option><option>Transport</option><option>Packing</option><option>Repairs</option><option>Tea / misc</option></datalist>
 
+<dialog id="bkdlg" style="width:min(780px,94vw);max-height:90vh;overflow:auto">
+  <div style="display:flex;align-items:center;gap:10px"><h3 style="margin:0">Backup &amp; restore</h3><button type="button" id="bkclose" style="margin-left:auto">Close</button></div>
+
+  <div class="bk-card">
+    <h4>Cloud backup <button type="button" id="cl-pill2" class="cpill">...</button></h4>
+    <p id="cl-text"></p>
+    <div class="bar"><button type="button" id="cl-now">Back up now</button><button type="button" id="cl-test">Test connection</button><button type="button" id="cl-edit">Change settings</button><button type="button" id="cl-over" class="danger-btn" style="display:none">Replace the cloud copy with this computer's data</button></div>
+    <div id="cl-form" style="display:none">
+      <label>Where should the backup be kept?
+        <select id="cl-type"><option value="rclone">Google Drive, Dropbox, OneDrive... (connected once with setup-cloud-backup.sh)</option><option value="folder">A folder on this computer (a USB drive, or the Dropbox / MEGA sync folder)</option></select></label>
+      <label><span id="cl-wherelbl">Cloud name and folder</span><input id="cl-where" placeholder="clarion-gdrive:ClarionBilling"></label>
+      <button type="button" id="cl-save">Save and test</button>
+    </div>
+  </div>
+
+  <div class="bk-card"><h4>Download a backup file</h4><p>A copy of all your data as a single file, to keep on a pen drive or e-mail to yourself.</p><a href="/api/backup" style="font-size:13px">Download backup now</a></div>
+
+  <div class="bk-card">
+    <h4>Restore from a backup</h4>
+    <p>Restoring <b>replaces</b> all current bills, payments, purchases and expenses with those in the backup. Your current data is saved first (in <code>data/before_restore</code>), so a restore can be undone.</p>
+    <label>1. A backup file from your computer <input type="file" id="rs-file" accept=".db"></label><button type="button" id="rs-file-go">Check this file</button>
+    <label style="margin-top:12px">2. Or an automatic backup kept on this computer <select id="rs-local"></select></label><button type="button" id="rs-local-go">Check this backup</button>
+    <div style="margin-top:12px"><span style="font-size:13px;color:var(--muted)">3. Or a backup from the cloud </span><button type="button" id="rs-cloud-load">Look in the cloud</button></div>
+    <div id="rs-cloudbox" style="display:none"><label style="margin-top:8px">Cloud backups <select id="rs-cloud"></select></label><button type="button" id="rs-cloud-go">Check this backup</button></div>
+    <div id="rs-preview"></div>
+  </div>
+</dialog>
+
 <dialog id="paydlg"><form method="dialog" id="payf">
   <h3 id="payt">Receive payment</h3>
   <label>Amount <input id="pa" type="text" inputmode="decimal" autocomplete="off" maxlength="12" required></label>
@@ -210,8 +247,8 @@ const iso = d => new Date(d - d.getTimezoneOffset() * 6e4).toISOString().slice(0
 const today = () => iso(new Date());
 const dmy = s => s ? s.slice(8) + '/' + s.slice(5, 7) + '/' + s.slice(0, 4) : '';
 async function api(url, body, method) {
-  const o = { method: method || (body ? 'POST' : 'GET') };
-  if (body) { o.headers = { 'Content-Type': 'application/json' }; o.body = JSON.stringify(body); }
+  const o = { method: method || (body ? 'POST' : 'GET'), headers: { 'X-Requested-With': 'ClarionBilling' } };
+  if (body) { o.headers['Content-Type'] = 'application/json'; o.body = JSON.stringify(body); }
   const r = await fetch(url, o), j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || 'Something went wrong. Please check the entries and try again.');
   return j;
@@ -291,7 +328,7 @@ function updateLimit() {
 }
 function collectDraft() {
   return {
-    bn: $('#bn').value, ba: $('#ba').value, sn: $('#sn').value, sa: $('#sa').value,
+    bn: $('#bn').value, ba: $('#ba').value, sn: $('#sn').value, sa: $('#sa').value, hn: $('#hn').value,
     dt: $('#dt').value, btype: curType(), invno: $('#invno').value, disc: $('#disc').value, dtype: $('#dtype').value,
     lines: $$('#lines tbody tr').map(tr => [tr.querySelector('.d').value, tr.querySelector('.q').value, tr.querySelector('.r').value]),
     pays: $$('#pays .pr').map(r => [r.querySelector('.pm').value, r.querySelector('.pa').value, r.querySelector('.pf').value]),
@@ -307,7 +344,7 @@ function restoreDraft() {
   try { d = JSON.parse(localStorage.getItem(DRAFT) || 'null'); } catch (e) {}
   if (!d || !Array.isArray(d.lines) || !d.lines.length) return false;
   restoring = true;
-  $('#bn').value = d.bn || ''; $('#ba').value = d.ba || ''; $('#sn').value = d.sn || ''; $('#sa').value = d.sa || '';
+  $('#bn').value = d.bn || ''; $('#ba').value = d.ba || ''; $('#sn').value = d.sn || ''; $('#sa').value = d.sa || ''; $('#hn').value = d.hn || '';
   $('#dt').value = d.dt || today(); $('#disc').value = d.disc || ''; $('#dtype').value = d.dtype || 'pct';
   setType(d.btype === 'custom' ? 'custom' : 'standard'); $('#invno').value = d.invno || '';
   $('#lines tbody').innerHTML = '';
@@ -349,7 +386,7 @@ $('#addrow').onclick = () => addRow(true);
 $('#bn').addEventListener('change', () => { const a = CUST[$('#bn').value.trim().toLowerCase()]; if (a != null && !$('#ba').value) $('#ba').value = a; });
 function resetForm() {
   restoring = true;
-  ['bn', 'ba', 'sn', 'sa', 'disc'].forEach(i => $('#' + i).value = '');
+  ['bn', 'ba', 'sn', 'sa', 'hn', 'disc'].forEach(i => $('#' + i).value = '');
   $('#dt').value = today(); paidTouched = false; $('#dtype').value = 'pct'; setType('standard');
   $('#pays').innerHTML = ''; addPay();
   $('#lines tbody').innerHTML = ''; addRow(); $('#bn').focus();
@@ -359,12 +396,82 @@ async function save(print) {
   const w = print ? window.open('', '_blank') : null;
   try {
     const items = $$('#lines tbody tr').map(tr => ({ description: tr.querySelector('.d').value, qty: tr.querySelector('.q').value, rate: tr.querySelector('.r').value }));
-    const r = await api('/api/bills', { date: $('#dt').value, bill_name: $('#bn').value, bill_address: $('#ba').value, ship_name: $('#sn').value, ship_address: $('#sa').value, items, bill_type: curType(), invoice_no: $('#invno').value, discount: $('#dtype').value === 'amt' ? $('#disc').value : 0, discount_pct: $('#dtype').value === 'pct' ? $('#disc').value : 0, payments: $$('#pays .pr').map(r => ({ mode: r.querySelector('.pm').value, amount: r.querySelector('.pa').value, ref: r.querySelector('.pf').value })) });
+    const r = await api('/api/bills', { date: $('#dt').value, bill_name: $('#bn').value, bill_address: $('#ba').value, ship_name: $('#sn').value, ship_address: $('#sa').value, head_note: $('#hn').value, items, bill_type: curType(), invoice_no: $('#invno').value, discount: $('#dtype').value === 'amt' ? $('#disc').value : 0, discount_pct: $('#dtype').value === 'pct' ? $('#disc').value : 0, payments: $$('#pays .pr').map(r => ({ mode: r.querySelector('.pm').value, amount: r.querySelector('.pa').value, ref: r.querySelector('.pf').value })) });
     if (w) w.location = `/bill/${r.id}/print`;
     toast('Saved ' + r.number); resetForm(); loadLists();
   } catch (e) { if (w) w.close(); alert(e.message); }
 }
 $('#save').onclick = () => save(true); $('#saveonly').onclick = () => save(false);
+
+/* ---------- cloud backup + restore ---------- */
+const CL = { st: null };
+const when = iso => iso ? new Date(iso).toLocaleString('en-IN', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'never';
+function cloudWords(s) {
+  if (!s || s.state === 'not_configured') return { cls: 'off', short: '\u2601 Set up cloud backup', long: 'Cloud backup is OFF. If this computer is lost or its disk fails, your data would be lost unless you have copied it somewhere else. Run ./setup-cloud-backup.sh once to connect Google Drive or Dropbox (see DISASTER_RECOVERY.md), or choose a folder below.' };
+  const n = s.pending || 0, plural = n === 1 ? 'change is' : 'changes are';
+  if (s.state === 'ok') return { cls: 'ok', short: '\u2601 Backed up ' + when(s.last_ok), long: `Everything is safely in your cloud backup (last updated ${when(s.last_ok)}). Kept in: ${s.where}` };
+  if (s.state === 'offline') return { cls: 'offline', short: `\u2601 No internet${n ? ' \u00b7 ' + n + ' waiting' : ''}`, long: `The cloud cannot be reached right now (no internet, or the backup drive is not connected). ${n || 'Your'} ${n ? plural : 'changes are'} safe on this computer and will go to the cloud automatically as soon as it is back. Last successful cloud backup: ${when(s.last_ok)}.` };
+  if (s.error_kind === 'conflict') return { cls: 'error', short: '\u2601 Check cloud backup', long: s.last_error };
+  if (s.state === 'error') return { cls: 'error', short: '\u2601 Backup problem', long: `The cloud backup has a problem: ${s.last_error}  Your data is still safe on this computer. Last successful cloud backup: ${when(s.last_ok)}.` };
+  return { cls: 'pending', short: '\u2601 Backing up...', long: `${n} ${plural} being sent to the cloud...` };
+}
+function paintCloud() {
+  const w = cloudWords(CL.st);
+  [$('#cloudpill'), $('#cl-pill2')].forEach(b => { b.className = 'cpill ' + w.cls; b.textContent = b === $('#cl-pill2') ? w.short.replace('\u2601 ', '') : w.short; });
+  $('#cl-text').textContent = w.long;
+  $('#cl-over').style.display = CL.st && CL.st.error_kind === 'conflict' ? '' : 'none';
+}
+async function refreshCloud() { try { CL.st = await api('/api/cloud/status'); paintCloud(); } catch (e) {} }
+async function loadLocalBackups() {
+  try {
+    const r = await api('/api/restore/sources'), groups = {};
+    r.local.forEach(x => (groups[x.kind] = groups[x.kind] || []).push(x));
+    $('#rs-local').innerHTML = Object.entries(groups).map(([k, a]) => `<optgroup label="${esc(k)}">${a.map(x => `<option value="${esc(x.name)}">${esc(x.label)}</option>`).join('')}</optgroup>`).join('') || '<option value="">No backups found</option>';
+  } catch (e) {}
+}
+function openBackup() { $('#bkdlg').showModal(); $('#rs-preview').innerHTML = ''; refreshCloud(); loadLocalBackups(); }
+$('#bkbtn').onclick = openBackup; $('#cloudpill').onclick = openBackup; $('#cl-pill2').onclick = refreshCloud;
+$('#bkclose').onclick = () => $('#bkdlg').close();
+$('#cl-now').onclick = async () => { try { toast('Backing up...'); const r = await api('/api/cloud/sync-now', {}); CL.st = r.status; paintCloud(); toast(r.ok ? 'Backed up to the cloud' : 'Not backed up yet - see the message'); } catch (e) { alert(e.message); } };
+$('#cl-over').onclick = async () => {
+  if (!confirm("Replace the backup in the cloud with the data on THIS computer?\n\nOnly do this if this computer has the correct, up-to-date data. (Copies from earlier days stay in the cloud.)")) return;
+  try { const r = await api('/api/cloud/sync-now', { overwrite: true }); CL.st = r.status; paintCloud(); toast(r.ok ? 'Cloud copy replaced' : 'Not backed up - see the message'); } catch (e) { alert(e.message); }
+};
+$('#cl-test').onclick = async () => { try { toast('Testing...'); const r = await api('/api/cloud/test', {}); alert(r.message); } catch (e) { alert(e.message); } };
+$('#cl-edit').onclick = () => {
+  const f = $('#cl-form'); f.style.display = f.style.display === 'none' ? 'block' : 'none';
+  if (CL.st && CL.st.configured) { $('#cl-type').value = CL.st.type; $('#cl-where').value = CL.st.where; }
+  $('#cl-type').onchange();
+};
+$('#cl-type').onchange = () => { const r = $('#cl-type').value === 'rclone'; $('#cl-wherelbl').textContent = r ? 'Cloud name and folder' : 'Full folder path'; $('#cl-where').placeholder = r ? 'clarion-gdrive:ClarionBilling' : '/home/yourname/Dropbox/ClarionBilling'; };
+$('#cl-save').onclick = async () => {
+  try { const r = await api('/api/cloud/config', { type: $('#cl-type').value, where: $('#cl-where').value }); CL.st = r.status; paintCloud(); alert(r.message + (r.ok ? '\nThe first full backup is now being sent.' : '')); } catch (e) { alert(e.message); }
+};
+
+async function stageRestore(fd) {
+  try {
+    const r = await fetch('/api/restore/stage', { method: 'POST', headers: { 'X-Requested-With': 'ClarionBilling' }, body: fd }), j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.error || 'That backup could not be used.');
+    const row = (n, k, f = v => v) => `<tr><td>${n}</td><td class="num">${f(j.staged[k])}</td><td class="num">${f(j.current[k])}</td></tr>`, d = v => v ? dmy(v) : '-';
+    $('#rs-preview').innerHTML = `<div class="card" style="margin-top:12px;border-color:var(--bad)"><b>Ready to restore ${esc(j.label)}</b>
+      <table style="margin-top:8px"><thead><tr><th></th><th class="num">In the backup</th><th class="num">Your data now</th></tr></thead><tbody>
+      ${row('Bills', 'bills')}${row('Latest bill date', 'last_bill', d)}${row('Vendors', 'vendors')}${row('Purchases', 'purchases')}${row('Expenses', 'expenses')}</tbody></table>
+      ${j.warnings.map(w => `<div class="warnline">${esc(w)}</div>`).join('')}
+      <div class="bar" style="margin:10px 0 0"><button type="button" class="danger-btn" id="rs-apply">Restore now</button><button type="button" id="rs-cancel">Cancel</button></div></div>`;
+    $('#rs-cancel').onclick = () => $('#rs-preview').innerHTML = '';
+    $('#rs-apply').onclick = async () => {
+      if (!confirm('Replace ALL current data with this backup?\n\nYour current data is saved first, so this can be undone.')) return;
+      try { const a = await api('/api/restore/apply', {}); alert(`Restored. The software now has ${a.summary.bills} bills (latest ${d(a.summary.last_bill)}).\nYour previous data was saved as ${a.safety}.`); location.reload(); } catch (e) { alert(e.message); }
+    };
+  } catch (e) { $('#rs-preview').innerHTML = ''; alert(e.message); }
+}
+$('#rs-file-go').onclick = () => { const f = $('#rs-file').files[0]; if (!f) return alert('Choose a backup file first.'); const fd = new FormData(); fd.append('source', 'file'); fd.append('file', f); stageRestore(fd); };
+$('#rs-local-go').onclick = () => { const v = $('#rs-local').value; if (!v) return; const fd = new FormData(); fd.append('source', 'local'); fd.append('name', v); stageRestore(fd); };
+$('#rs-cloud-load').onclick = async () => {
+  try { toast('Looking in the cloud...'); const r = await api('/api/cloud/list'); $('#rs-cloud').innerHTML = r.backups.map(b => `<option value="${esc(b.name)}">${esc(b.label)}</option>`).join('') || '<option value="">Nothing found in the cloud yet</option>'; $('#rs-cloudbox').style.display = 'block'; } catch (e) { alert(e.message); }
+};
+$('#rs-cloud-go').onclick = () => { const v = $('#rs-cloud').value; if (!v) return; const fd = new FormData(); fd.append('source', 'cloud'); fd.append('name', v); stageRestore(fd); };
+setInterval(refreshCloud, 15000); refreshCloud();
 
 /* ---------- printing a ledger: shop name on top, no buttons, no browser header/footer ---------- */
 async function printCard(card, periodText) {
