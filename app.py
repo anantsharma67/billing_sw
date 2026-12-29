@@ -2,7 +2,8 @@
 Run:  python app.py   (opens http://127.0.0.1:5000)
 All data lives in data/shop.db on this computer. Nothing goes online.
 """
-import os, re, sqlite3, tempfile, threading, webbrowser, datetime as dt
+import os, re, shutil, sqlite3, tempfile, threading, webbrowser, datetime as dt
+import cloud_sync
 from flask import (Flask, g, request, jsonify, render_template, send_file,
                    send_from_directory, abort, after_this_request)
 
@@ -70,7 +71,7 @@ def _init():
     c = sqlite3.connect(DB_PATH)
     c.executescript(SCHEMA + PURCH_SCHEMA)
     cols = {r[1] for r in c.execute("PRAGMA table_info(bills)")}
-    for col, ddl in (("discount_pct", "REAL DEFAULT 0"), ("bill_type", "TEXT DEFAULT 'standard'")):
+    for col, ddl in (("discount_pct", "REAL DEFAULT 0"), ("bill_type", "TEXT DEFAULT 'standard'"), ("head_note", "TEXT DEFAULT ''")):
         if col not in cols:
             c.execute(f"ALTER TABLE bills ADD COLUMN {col} {ddl}")
     c.execute("CREATE UNIQUE INDEX IF NOT EXISTS ux_bills_number ON bills(number)")
@@ -156,6 +157,7 @@ DESC_MAX = 32      # fits on one printed line of the A5 bill without being cut o
 NAME_MAX = 35
 ADDR_MAX = 120
 INVNO_MAX = 30
+NOTE_MAX = 120     # optional free text in the empty top-right box of the bill (up to 4 lines)
 
 class BadInput(Exception):
     """A friendly message for the person using the app."""
@@ -210,10 +212,14 @@ def snapshot():
     except Exception as e:
         print("Snapshot failed:", e)
 
+NO_SNAPSHOT = ("/api/cloud/", "/api/restore/stage")     # these do not change the shop's data
+
 @app.after_request
 def _snapshot_after_change(resp):
-    if request.method in ("POST", "PUT", "DELETE") and request.path.startswith("/api/") and resp.status_code == 200:
+    if (request.method in ("POST", "PUT", "DELETE") and request.path.startswith("/api/") and resp.status_code == 200
+            and not request.path.startswith(NO_SNAPSHOT)):
         snapshot()
+        cloud_sync.request_sync()          # real-time copy to the cloud (retried automatically if the internet is off)
     return resp
 
 @app.get("/")
@@ -390,6 +396,8 @@ def create_bill():
     if len(ship_name) > NAME_MAX:
         raise BadInput(f"Shipped-to name is too long (maximum {NAME_MAX} characters)")
     ship_addr = str(d.get("ship_address") or "").strip()[:ADDR_MAX]
+    note_lines = [" ".join(l.split()) for l in str(d.get("head_note") or "").splitlines() if l.strip()]
+    note = "\n".join(note_lines[:4])[:NOTE_MAX]
     fy = fy_of(date)
     c = db()
     c.execute("BEGIN IMMEDIATE")
@@ -401,9 +409,9 @@ def create_bill():
             seq = m + 1 if m else FIRST_NUMBER
             number = f"GST/{fy}/S/{seq}"
         bid = c.execute(
-            "INSERT INTO bills(fy,seq,number,date,bill_name,bill_address,ship_name,ship_address,subtotal,discount,discount_pct,total,bill_type)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            (fy, seq, number, date, name, addr, ship_name, ship_addr, subtotal, discount, pct, total, btype)).lastrowid
+            "INSERT INTO bills(fy,seq,number,date,bill_name,bill_address,ship_name,ship_address,subtotal,discount,discount_pct,total,bill_type,head_note)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (fy, seq, number, date, name, addr, ship_name, ship_addr, subtotal, discount, pct, total, btype, note)).lastrowid
         for n, desc, qty, rate, amt in lines:
             c.execute("INSERT INTO bill_items(bill_id,sl,description,qty,rate,amount) VALUES(?,?,?,?,?,?)",
                       (bid, n, desc, qty, rate, amt))
@@ -958,8 +966,208 @@ def backup():
         return resp
     return send_file(tmp.name, as_attachment=True, download_name=f"shop-backup-{dt.date.today()}.db")
 
+# ---------------- cloud backup + restore (disaster recovery) ----------------
+RESTORE_DIR = os.path.join(BASE, "data", "restore_tmp")
+STAGED = os.path.join(RESTORE_DIR, "staged.db")
+BEFORE_RESTORE_DIR = os.path.join(BASE, "data", "before_restore")
+STAGED_INFO = {}
+MAX_RESTORE_MB = 300
+LOCAL_SOURCES = {"backups": "Daily backup", "snapshots": "After a change", "before_restore": "Saved before a restore"}
+
+def _ui_only():
+    """These screens can destroy data, so a web page from the internet must never be able to trigger them:
+    only this software's own screens send this header, and browsers do not let other sites add it."""
+    if request.headers.get("X-Requested-With") != "ClarionBilling":
+        abort(403)
+
+def _db_summary(path):
+    """Open a database read-only, check it really is one of ours and undamaged, and count what is inside."""
+    from urllib.parse import quote
+    try:
+        c = sqlite3.connect("file:" + quote(os.path.abspath(path)) + "?mode=ro", uri=True)
+        try:
+            if c.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+                raise BadInput("That backup file is damaged, so it cannot be used.")
+            tables = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if not {"bills", "bill_items", "payments", "items", "customers"} <= tables:
+                raise BadInput("This is not a Clarion billing backup.")
+            one = lambda q: c.execute(q).fetchone()[0]
+            return {"bills": one("SELECT COUNT(*) FROM bills"), "first_bill": one("SELECT MIN(date) FROM bills"),
+                    "last_bill": one("SELECT MAX(date) FROM bills"),
+                    "vendors": one("SELECT COUNT(*) FROM vendors") if "vendors" in tables else 0,
+                    "purchases": one("SELECT COUNT(*) FROM shipments") if "shipments" in tables else 0,
+                    "expenses": one("SELECT COUNT(*) FROM expenses") if "expenses" in tables else 0}
+        finally:
+            c.close()
+    except sqlite3.DatabaseError:
+        raise BadInput("That file is not a valid backup of this software.")
+
+def _local_backup_path(rel):
+    parts = str(rel or "").split("/")
+    if len(parts) != 2 or parts[0] not in LOCAL_SOURCES or not re.fullmatch(r"[\w.\-]+\.db", parts[1]):
+        raise BadInput("Unknown backup.")
+    path = os.path.join(BASE, "data", parts[0], parts[1])
+    if not os.path.isfile(path):
+        raise BadInput("That backup file no longer exists.")
+    return path
+
+def _snap_label(folder, name):
+    m = re.fullmatch(r"shop-(\d{8})-(\d{6})(?:-\d+)?\.db", name)
+    if m:
+        d, t = m.groups()
+        return f"{d[6:8]}/{d[4:6]}/{d[:4]} {t[:2]}:{t[2:4]}:{t[4:]}"
+    m = re.fullmatch(r"shop-(\d{4})-(\d{2})-(\d{2})\.db", name)
+    if m:
+        return f"End of day {m.group(3)}/{m.group(2)}/{m.group(1)}"
+    m = re.fullmatch(r"shop-before-restore-(\d{8})-(\d{6})\.db", name)
+    if m:
+        d, t = m.groups()
+        return f"{d[6:8]}/{d[4:6]}/{d[:4]} {t[:2]}:{t[2:4]}:{t[4:]}"
+    return name
+
+@app.get("/api/restore/sources")
+def restore_sources():
+    out = []
+    for folder, kind in LOCAL_SOURCES.items():
+        d = os.path.join(BASE, "data", folder)
+        names = sorted((f for f in os.listdir(d) if f.endswith(".db")), reverse=True) if os.path.isdir(d) else []
+        for f in names[:40 if folder == "snapshots" else 120]:
+            out.append({"name": f"{folder}/{f}", "kind": kind, "label": _snap_label(folder, f),
+                        "size": os.path.getsize(os.path.join(d, f))})
+    return jsonify(local=out, cloud=cloud_sync.status())
+
+@app.get("/api/cloud/status")
+def cloud_status():
+    return jsonify(cloud_sync.status())
+
+@app.post("/api/cloud/config")
+def cloud_config():
+    _ui_only()
+    d = request.get_json(silent=True) or {}
+    try:
+        cloud_sync.save_config(d.get("type"), d.get("where"))
+    except ValueError as e:
+        raise BadInput(str(e))
+    ok, msg = cloud_sync.test()
+    return jsonify(ok=ok, message=msg, status=cloud_sync.status())
+
+@app.post("/api/cloud/test")
+def cloud_test():
+    _ui_only()
+    ok, msg = cloud_sync.test()
+    return jsonify(ok=ok, message=msg)
+
+@app.post("/api/cloud/sync-now")
+def cloud_sync_now():
+    _ui_only()
+    ok, st = cloud_sync.sync_now(overwrite=bool((request.get_json(silent=True) or {}).get("overwrite")))
+    return jsonify(ok=ok, status=st)
+
+@app.get("/api/cloud/list")
+def cloud_list():
+    _ui_only()
+    try:
+        return jsonify(backups=cloud_sync.list_backups())
+    except cloud_sync.SyncError as e:
+        raise BadInput(str(e))
+
+@app.post("/api/restore/stage")
+def restore_stage():
+    """Step 1 of a restore: bring the chosen backup here, check it, and show what is in it. Changes nothing yet."""
+    _ui_only()
+    os.makedirs(RESTORE_DIR, exist_ok=True)
+    STAGED_INFO.clear()
+    try:
+        os.remove(STAGED)
+    except OSError:
+        pass
+    source = request.form.get("source", "")
+    if source == "file":
+        f = request.files.get("file")
+        if not f or not f.filename:
+            raise BadInput("Choose a backup file first.")
+        if request.content_length and request.content_length > MAX_RESTORE_MB * 1024 * 1024:
+            raise BadInput("That file is too big to be a backup of this software.")
+        f.save(STAGED)
+        label = "the file " + os.path.basename(f.filename)
+    elif source == "local":
+        name = request.form.get("name", "")
+        shutil.copyfile(_local_backup_path(name), STAGED)
+        label = "the backup from " + _snap_label(*name.split("/"))
+    elif source == "cloud":
+        name = request.form.get("name", "")
+        try:
+            cloud_sync.download(name, STAGED)
+        except cloud_sync.SyncError as e:
+            raise BadInput(str(e))
+        label = "the cloud backup " + name
+    else:
+        raise BadInput("Choose where to restore from.")
+    try:
+        staged = _db_summary(STAGED)
+    except BadInput:
+        os.remove(STAGED) if os.path.exists(STAGED) else None
+        raise
+    current = _db_summary(DB_PATH)
+    STAGED_INFO.update(label=label)
+    warn = []
+    if staged["bills"] < current["bills"]:
+        warn.append(f"This backup has {current['bills'] - staged['bills']} fewer bills than you have now. Those newer bills will be removed.")
+    if (staged["last_bill"] or "") < (current["last_bill"] or ""):
+        warn.append("This backup is older than your current data.")
+    return jsonify(label=label, staged=staged, current=current, warnings=warn)
+
+@app.post("/api/restore/apply")
+def restore_apply():
+    """Step 2: replace the live data with the staged backup. A safety copy of the current data is saved first."""
+    _ui_only()
+    if not STAGED_INFO or not os.path.isfile(STAGED):
+        raise BadInput("Choose the backup to restore first.")
+    _db_summary(STAGED)                                    # re-check right before using it
+    os.makedirs(BEFORE_RESTORE_DIR, exist_ok=True)
+    safety = os.path.join(BEFORE_RESTORE_DIR, f"shop-before-restore-{dt.datetime.now():%Y%m%d-%H%M%S}.db")
+    s = sqlite3.connect(DB_PATH, timeout=30); d = sqlite3.connect(safety)
+    try:
+        s.backup(d)
+    finally:
+        d.close(); s.close()
+    try:
+        src = sqlite3.connect(STAGED); dst = sqlite3.connect(DB_PATH, timeout=30)
+        try:
+            src.backup(dst)                                # SQLite's own safe copy: replaces everything in one go
+        finally:
+            dst.close(); src.close()
+        _init()                                            # an older backup may lack newer columns: add them
+        chk = sqlite3.connect(DB_PATH)
+        try:
+            ok = chk.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        finally:
+            chk.close()
+        if not ok:
+            raise sqlite3.DatabaseError("integrity check failed after restore")
+    except Exception as e:
+        print("Restore failed, putting the previous data back:", e)
+        a = sqlite3.connect(safety); b = sqlite3.connect(DB_PATH, timeout=30)
+        try:
+            a.backup(b)
+        finally:
+            b.close(); a.close()
+        raise BadInput("The restore did not work, so nothing was changed. Your data is exactly as it was.")
+    label = STAGED_INFO.get("label", "")
+    STAGED_INFO.clear()
+    try:
+        os.remove(STAGED)
+    except OSError:
+        pass
+    cloud_sync.resolve_conflict()
+    with open(os.path.join(BASE, "data", "restore_log.txt"), "a", encoding="utf-8") as f:
+        f.write(f"{dt.datetime.now():%Y-%m-%d %H:%M:%S}  restored from {label}; previous data saved as {os.path.basename(safety)}\n")
+    return jsonify(ok=True, summary=_db_summary(DB_PATH), safety=os.path.basename(safety))
+
+
 init()
 daily_backup()
 snapshot()
+cloud_sync.start()
 if __name__ == "__main__":
     app.run(HOST, PORT)

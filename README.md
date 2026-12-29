@@ -18,13 +18,13 @@ Do not run the software on two PCs expecting the bills to sync - each PC has its
 
 ## Keeping the data safe
 
+Full plan (what to do if the computer dies, the internet is off, etc.): **[DISASTER_RECOVERY.md](DISASTER_RECOVERY.md)**.
+
 - **Every change is saved to disk immediately**, and a full copy of the database is kept in `data/snapshots/` after each change (the last 200 are kept).
 - **Daily backups** are kept in `data/backups/` (last 90 days). Bill copies are in `data/bill_copies/`. Copies of deleted cancelled bills are in `data/deleted_copies/`.
-- **Copy the data off the computer** at least once a week with `backup-now.sh` (Linux) or `backup-now.bat` (Windows), pointing it at a pen drive or a Google Drive / OneDrive folder. A copy on the same computer does not protect against a dead disk.
-- **Never copy `data/shop.db` by hand while the software is running.** Use the backup script or the "Download backup" link.
+- **Automatic cloud backup:** run `sh setup-cloud-backup.sh` once (Google Drive, Dropbox, OneDrive, or any folder). After that every change is copied to the cloud within seconds. If the internet is off, the software keeps working and sends everything by itself when the internet is back. The badge at the top right shows the state (green = everything is in the cloud).
+- **Backup & restore** (top right): download a backup file, check the cloud connection, and **restore** from a file, from this computer's automatic backups, or from the cloud. A restore first saves your current data in `data/before_restore/`, so it can be undone.
+- **Never copy `data/shop.db` by hand while the software is running.** Use the backup screen or the backup script.
 
 ### If something goes wrong (restore)
-1. Stop the software (Ctrl+C in its terminal, or restart the computer).
-2. In `data/snapshots/`, pick the newest file before the problem (names look like `shop-20261201-183000-123456.db`).
-3. Rename a copy of it to `shop.db` and place it in `data/`, replacing the old file. Keep the old file, just in case.
-4. Start the software again and check the bills and purchases.
+Open **Backup & restore** and use the restore section. If the software will not even start, see section 5C of `DISASTER_RECOVERY.md`.
