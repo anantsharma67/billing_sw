@@ -298,7 +298,7 @@ function recalc() {
   });
   sub = Math.round(sub * 100) / 100;
   const dv = Math.max(+$('#disc').value || 0, 0), pct = $('#dtype').value === 'pct';
-  const disc = Math.round((pct ? sub * Math.min(dv, 100) / 100 : Math.min(dv, sub)) * 100) / 100, net = Math.round((sub - disc) * 100) / 100;
+  const disc = Math.min(Math.round(pct ? sub * Math.min(dv, 100) / 100 : Math.min(dv, sub)), sub), net = Math.round((sub - disc) * 100) / 100;   // discount in whole rupees
   $('#discrow').style.display = pct && dv ? 'flex' : 'none'; $('#discamt').textContent = '- ' + money(disc);
   $('#sub').textContent = money(sub); $('#net').textContent = money(net);
   const pr = $$('#pays .pr'), paidOf = r => r.querySelector('.pm').value === 'Credit' ? 0 : (+r.querySelector('.pa').value || 0);
