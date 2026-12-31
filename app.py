@@ -148,7 +148,17 @@ def indian(n):
         ip = ",".join(groups + [tail])
     return ("-" if n < 0 else "") + ip + "." + fp
 
-app.jinja_env.filters["inr"] = indian
+def indian_bill(n):
+    """Money as printed on a bill: whole rupees show no decimals at all (1,17,531); paise appear only when a figure really has them."""
+    n = float(n or 0)
+    return indian(n)[:-3] if abs(n - round(n)) < 0.005 else indian(n)
+
+def rupees(x):
+    """Round to a whole rupee, halves upward (so 2.50 becomes 3, never 2)."""
+    from decimal import Decimal, ROUND_HALF_UP
+    return float(Decimal(str(round(x, 6))).quantize(Decimal(1), rounding=ROUND_HALF_UP))
+
+app.jinja_env.filters["inr"] = indian_bill
 app.jinja_env.filters["qty"] = lambda q: ("%g" % q)
 
 MAX_MONEY = 1_00_00_000          # 1 crore: largest amount allowed for any line, payment or total
@@ -266,7 +276,7 @@ def bill_pdf(bid):
     b, items = _bill_data(bid)
     if not b:
         abort(404)
-    data = pdf.bills_pdf(SHOP, [(b, items)], ROWS_PER_PAGE, indian, amount_words,
+    data = pdf.bills_pdf(SHOP, [(b, items)], ROWS_PER_PAGE, indian_bill, amount_words,
                          request.args.get("copy", "original").upper())
     return send_file(io.BytesIO(data), mimetype="application/pdf", as_attachment=not request.args.get("view"),
                      download_name=_pdf_name(b) + ".pdf")
@@ -292,10 +302,10 @@ def bills_pdf_range():
                 if name in used:                       # two custom bills may share a number
                     name = f"{_pdf_name(b)}__{b['id']}.pdf"
                 used.add(name)
-                z.writestr(name, pdf.bills_pdf(SHOP, [(b, items)], ROWS_PER_PAGE, indian, amount_words))
+                z.writestr(name, pdf.bills_pdf(SHOP, [(b, items)], ROWS_PER_PAGE, indian_bill, amount_words))
         buf.seek(0)
         return send_file(buf, mimetype="application/zip", as_attachment=True, download_name=f"bills-{label}.zip")
-    out = pdf.bills_pdf(SHOP, data, ROWS_PER_PAGE, indian, amount_words)
+    out = pdf.bills_pdf(SHOP, data, ROWS_PER_PAGE, indian_bill, amount_words)
     return send_file(io.BytesIO(out), mimetype="application/pdf", as_attachment=True, download_name=f"bills-{label}.pdf")
 
 # ---------------- permanent copies + backups ----------------
@@ -362,9 +372,10 @@ def create_bill():
         raise BadInput("Bill total is too large")
     pct = num(d.get("discount_pct"), "Discount %", 0, 100)
     if pct:
-        discount = round(subtotal * pct / 100, 2)
+        discount = rupees(subtotal * pct / 100)            # whole rupees: no paise on the bill
     else:
-        discount = num(d.get("discount"), "Discount", 0, subtotal)
+        discount = rupees(num(d.get("discount"), "Discount", 0, subtotal))
+    discount = min(discount, subtotal)
     total = round(subtotal - discount, 2)
     pays = []
     for p in d.get("payments") or []:

@@ -186,9 +186,9 @@ def _sheet(c, shop, b, page, pno, npages, rows, fmt, words, date, copy):
         vw = LEFTW - 16.2 - 2 if x0 == IX else IX + IW - x0 - 16.2 - 2
         fitted(x0 + 16.2, y + 9.2, nm, BOLD, 8.5, vw, BLACK, floor=0.6)
         text(x0 + 2, y + 13.2, "Address", REG, 8.5); text(x0 + 14.2, y + 13.2, ":", REG, 8.5)
-        lines, asz = _fit_block(" ".join(str(addr or "").split()), BOLD, 8.5, 0.6, vw, 8.4, 1.2)
+        lines, asz = _fit_block(" ".join(str(addr or "").split()), BOLD, 8.5, 0.8, vw, 9.4, 1.1)
         for i, ln in enumerate(lines):
-            lh = asz * 1.2 * PT                       # first line lines up with the 'Address' label
+            lh = asz * 1.1 * PT                       # first line lines up with the 'Address' label
             text(x0 + 16.2, y + 10.4 + lh * (i + 0.5) + asz * PT * 0.33, ln, BOLD, asz, BLACK)
     party(IX, "Details of the Receiver (Billed to)", b["bill_name"], b["bill_address"])
     party(SPLIT, "Details of the Consignee (Shipped to)", b["ship_name"], b["ship_address"])
@@ -227,7 +227,7 @@ def _sheet(c, shop, b, page, pno, npages, rows, fmt, words, date, copy):
     last = pno == npages
     disc_label = "Less: Discount" + (f" ({b['discount_pct']:g}%)" if last and b["discount_pct"] else "")
     rowsdef = [("Sub-total", fmt(b["subtotal"]) if last else "", TEAL),
-               (disc_label, ("-" + fmt(b["discount"]) if b["discount"] > 0 else "0.00") if last else "", BLACK),   # discount is black
+               (disc_label, ("-" + fmt(b["discount"]) if b["discount"] > 0 else "0") if last else "", BLACK),   # discount is black
                ("Net Amount", fmt(b["total"]) if last else "", BLACK)]
     text(xs[0] + 1.2, y + 5.0, "E&OE", REG, 8.5)
     lab_w = xs[5] - xs[2] - 2.4
