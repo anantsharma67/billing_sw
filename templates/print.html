@@ -45,7 +45,7 @@
   .party .f b { font-weight: 400; width: 12mm; flex: none; }
   .party .f span { color: #000; font-weight: 600; flex: 1; min-width: 0; overflow: hidden; }
   .party .f span.nm { white-space: nowrap; }
-  .party .f span.ad { max-height: 8.4mm; line-height: 1.2; overflow-wrap: anywhere; }
+  .party .f span.ad { max-height: 9.4mm; line-height: 1.1; overflow-wrap: anywhere; }
 
   /* item table: every cell has the same border; outer edges are supplied by .box */
   table { border-collapse: collapse; width: 100%; table-layout: fixed; }
@@ -109,12 +109,12 @@
     <div>
       <div class="t">Details of the Receiver (Billed to)</div>
       <div class="f"><b>Name</b>:<span class="nm" data-fit>{{ b.bill_name }}</span></div>
-      <div class="f"><b>Address</b>:<span class="ad" data-fit="h">{{ b.bill_address }}</span></div>
+      <div class="f"><b>Address</b>:<span class="ad" data-fit="addr">{{ b.bill_address }}</span></div>
     </div>
     <div>
       <div class="t">Details of the Consignee (Shipped to)</div>
       <div class="f"><b>Name</b>:<span class="nm" data-fit>{{ b.ship_name }}</span></div>
-      <div class="f"><b>Address</b>:<span class="ad" data-fit="h">{{ b.ship_address }}</span></div>
+      <div class="f"><b>Address</b>:<span class="ad" data-fit="addr">{{ b.ship_address }}</span></div>
     </div>
   </div>
 
@@ -129,7 +129,7 @@
     </tbody>
     <tfoot>
       <tr><td colspan="2" rowspan="3" class="eoe">E&amp;OE</td><td colspan="3" class="r lab">Sub-total</td><td class="r"><span class="fit" data-fit>{% if last %}{{ b.subtotal|inr }}{% endif %}</span></td></tr>
-      <tr><td colspan="3" class="r lab blk"><span class="fit" data-fit>Less: Discount{% if last and b.discount_pct %} ({{ '%g' % b.discount_pct }}%){% endif %}</span></td><td class="r"><span class="fit" data-fit>{% if last %}{% if b.discount > 0 %}-{{ b.discount|inr }}{% else %}0.00{% endif %}{% endif %}</span></td></tr>
+      <tr><td colspan="3" class="r lab blk"><span class="fit" data-fit>Less: Discount{% if last and b.discount_pct %} ({{ '%g' % b.discount_pct }}%){% endif %}</span></td><td class="r"><span class="fit" data-fit>{% if last %}{% if b.discount > 0 %}-{{ b.discount|inr }}{% else %}0{% endif %}{% endif %}</span></td></tr>
       <tr><td colspan="3" class="r">Net Amount</td><td class="r"><span class="fit" data-fit>{% if last %}{{ b.total|inr }}{% endif %}</span></td></tr>
       <tr><td colspan="6" class="words"><span class="fit" data-fit="two">{% if last %}{{ words }}{% else %}Continued on next page…{% endif %}</span></td></tr>
     </tfoot>
@@ -152,12 +152,11 @@
    data-fit="h"    wrapped text that must fit inside a fixed height */
 (function () {
   function over(el) {
-    if (el.scrollHeight > el.clientHeight + 0.5) return true;
     if (getComputedStyle(el).whiteSpace.indexOf('nowrap') === 0) {      // one-line text: measure the text itself, to a fraction of a pixel
       var r = document.createRange(); r.selectNodeContents(el);
       return r.getBoundingClientRect().width > el.getBoundingClientRect().width - 0.5;
     }
-    return el.scrollWidth > el.clientWidth + 0.5;
+    return el.scrollHeight > el.clientHeight + 0.5 || el.scrollWidth > el.clientWidth + 0.5;
   }
   function shrink(el, floor) {
     var size = parseFloat(getComputedStyle(el).fontSize), min = size * floor;
@@ -170,7 +169,8 @@
       if (mode === 'two') {
         shrink(el, 0.85);
         if (over(el)) { el.style.fontSize = ''; el.style.whiteSpace = 'normal'; shrink(el, 0.65); }
-      } else if (mode === 'h') { shrink(el, 0.55); }
+      } else if (mode === 'addr') { shrink(el, 0.8); }
+      else if (mode === 'h') { shrink(el, 0.55); }
       else { shrink(el, 0.5); }
     });
   }
